@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="220" height="190" viewBox="0 0 220 190" fill="none">
+<defs>
+<linearGradient id="back" x2=".8" y2="1"><stop stop-color="#98d8ff"/><stop offset="1" stop-color="#1663f2"/></linearGradient>
+<linearGradient id="sheet" x2=".6" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#e7f2ff"/></linearGradient>
+<linearGradient id="seal" x1=".2" y1="0" x2=".6" y2="1"><stop stop-color="#70d8ff"/><stop offset=".46" stop-color="#338eff"/><stop offset="1" stop-color="#2454eb"/></linearGradient>
+<filter id="shadow" x="-.6" y="-.6" width="2.2" height="2.4"><feDropShadow dx="1" dy="10" stdDeviation="9" flood-color="#1850b6" flood-opacity=".22"/></filter>
+</defs>
+<g filter="url(#shadow)">
+<rect x="44" y="37" width="96" height="120" rx="14" fill="url(#back)" transform="rotate(-16 92 97)"/>
+<g transform="rotate(10 125 86)">
+<rect x="73" y="19" width="104" height="133" rx="15" fill="url(#sheet)" stroke="white" stroke-width="2"/>
+<circle cx="106" cy="54" r="18" fill="#dfedff"/>
+<circle cx="106" cy="49" r="7" fill="url(#back)"/>
+<path d="M92 65q14 -19 28 0q-14 14-28 0" fill="url(#back)"/>
+<path d="M134 49h23" stroke="#719af9" stroke-width="6" stroke-linecap="round"/>
+<path d="M134 61h14M92 87h66M92 100h59M92 113h65M92 126h34" stroke="#c1d9fd" stroke-width="5" stroke-linecap="round"/>
+</g></g><g filter="url(#shadow)"><circle cx="164" cy="131" r="30" fill="url(#seal)" stroke="#fff" stroke-width="3"/><path d="m151 131 9 9 17-17" stroke="white" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></g>
+<path d="M39 7q1 14 14 15-13 1-14 15-1-14-14-15Q38 21 39 7M198 65q0 9 8 10-8 0-8 10-1-10-9-10 8-1 9-10" fill="#75acff"/></svg>

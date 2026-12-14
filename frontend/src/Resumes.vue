@@ -1,0 +1,542 @@
+<script setup lang="ts">
+import Pager from './Pager.vue';
+import { usePages } from './pages';
+import { ref, onMounted, nextTick, computed, defineAsyncComponent } from 'vue';
+import {
+  FileText,
+  Plus,
+  Trash2,
+  Sparkles,
+  UploadCloud,
+  Eye,
+  Download,
+  CheckCircle2,
+  ArrowLeft,
+  ArrowRight,
+  ScanText,
+  FileCheck2,
+  Send,
+  X,
+} from 'lucide-vue-next';
+import { useRoute, useRouter } from 'vue-router';
+import { Button } from '@/components/ui/button';
+import Modal from './Modal.vue';
+import { api, post, poll, notify, time, type Row } from './api';
+const route = useRoute(),
+  router = useRouter();
+const target = ref<Row>();
+const sharing = ref(false);
+const excerpt = ref<{ kind: string; block: number; text: string }>();
+const tips: Record<string, string> = {
+  技能: '具体技能或技术栈',
+  项目: '项目名称、你的职责及成果',
+  工作: '起止年月和工作职责，例如 2022.01–2024.06',
+  岗位: '目标岗位名称或岗位类别',
+  薪资: '期望月薪，例如 15–20K 或 15000-20000',
+};
+const PdfView = defineAsyncComponent(() => import('./PdfView.vue'));
+const preview = ref<{ source: number | File; title: string }>();
+const page = ref(1),
+  sourceMode = ref('pdf'),
+  filter = ref('全部');
+const kinds = ['学历', '工作', '项目', '技能', '证书', '岗位', '城市', '薪资'];
+const editing = ref<Row>(),
+  uploading = ref(false),
+  text = ref(''),
+  title = ref(''),
+  file = ref<File>(),
+  busy = ref(false),
+  selected = ref<Row>(),
+  mobile = ref('fields');
+const isPdf = computed(() => editing.value?.fileType === 'pdf');
+const tabs = ['全部', '待校对', '已确认'];
+const { result, loading, failed, fetchPage } = usePages();
+function selectTab(name: string) {
+  filter.value = name;
+  return load(1);
+}
+function view(source: File | number, title: string, reset = true) {
+  if (reset) page.value = 1;
+  preview.value = { source, title };
+}
+const missing = computed(() =>
+  kinds.filter((k) => !editing.value?.fields.some((f: Row) => f.kind === k && f.text)),
+);
+async function load(number = result.page, size = result.size) {
+  await fetchPage('/resumes', { state: filter.value === '全部' ? '' : filter.value }, number, size);
+}
+onMounted(async () => {
+  await load();
+  if (route.query.report) {
+    const r = await api('/matches/' + Number(route.query.report));
+    if (!r.canSupplement) {
+      notify('报告已更新或当前投递不可补全，请查看最新报告', true);
+      await router.replace('/applications');
+      return;
+    }
+    target.value = r;
+    await edit(r.resume_version);
+  }
+});
+function back() {
+  if (target.value)
+    router.replace({ path: '/applications', query: { show: target.value.application_id } });
+  else editing.value = undefined;
+}
+async function edit(id: number) {
+  editing.value = await api('/resume-versions/' + id);
+  selected.value = undefined;
+  page.value = 1;
+  sourceMode.value = isPdf.value ? 'pdf' : 'text';
+  mobile.value = 'fields';
+}
+async function upload() {
+  const form = new FormData();
+  form.append('title', title.value);
+  form.append('text', text.value);
+  if (file.value) form.append('file', file.value);
+  busy.value = true;
+  try {
+    const result = await post('/resumes', form);
+    uploading.value = false;
+    title.value = text.value = '';
+    file.value = undefined;
+    await selectTab('全部');
+    await edit(result.id);
+  } finally {
+    busy.value = false;
+  }
+}
+async function extract() {
+  if (!editing.value) return;
+  const v = editing.value;
+  busy.value = true;
+  try {
+    const fields = await poll(await post('/resume-versions/' + v.id + '/extract'));
+    for (const f of fields)
+      if (!v.fields.some((old: Row) => old.kind === f.kind && old.text === f.text)) v.fields.push(f);
+    notify(
+      fields.length
+        ? '已导入可定位的字段，请逐项校对并删除重复片段'
+        : '未找到可唯一定位的字段，请从提取文本中引用或手动补充',
+      !fields.length,
+    );
+  } finally {
+    busy.value = false;
+  }
+}
+async function confirm() {
+  if (!editing.value) return;
+  busy.value = true;
+  try {
+    if (target.value) {
+      const id = target.value.application_id;
+      await post('/applications/' + id + '/supplement', {
+        reportId: target.value.id,
+        fields: editing.value.fields,
+      });
+      sharing.value = false;
+      notify('已提交新版本，正在重新匹配');
+      await router.replace({ path: '/applications', query: { show: id } });
+      return;
+    }
+    await post('/resume-versions/' + editing.value.id + '/confirm', editing.value.fields);
+    editing.value = undefined;
+    await selectTab('全部');
+    notify('已保存，可用于投递');
+  } finally {
+    busy.value = false;
+  }
+}
+async function locate(f: Row) {
+  selected.value = f;
+  page.value = f.block;
+  sourceMode.value = 'text';
+  mobile.value = 'source';
+  await nextTick();
+  document.getElementById('b' + f.block)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+function choose(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const picked = input.files?.[0];
+  input.value = '';
+  if (!picked) return;
+  if (picked.size > 8 * 1024 * 1024 || !/\.(pdf|docx?)$/i.test(picked.name)) {
+    notify('请选择不超过 8 MB 的 PDF 或 Word 文件', true);
+    return;
+  }
+  if (title.value === file.value?.name) title.value = '';
+  file.value = picked;
+  if (!title.value) title.value = picked.name.slice(0, 120);
+}
+function add(block = 0, content = '', kind = '技能') {
+  editing.value?.fields.push({ kind, text: content, block });
+  mobile.value = 'fields';
+  nextTick(() =>
+    document.querySelector<HTMLTextAreaElement>('.field-list .box:last-of-type textarea')?.focus(),
+  );
+}
+function cite(block: number, text: string) {
+  const selection = window.getSelection();
+  const value =
+    selection && document.getElementById('b' + block)?.contains(selection.anchorNode)
+      ? selection.toString().trim()
+      : '';
+  excerpt.value = { kind: '', block, text: value && text.includes(value) ? value : text.trim() };
+}
+function useQuote() {
+  const q = excerpt.value;
+  if (!q || !editing.value) return;
+  const src = editing.value.original[q.block - 1] as string;
+  const text = q.text.trim();
+  if (!text || !src.includes(text) || src.indexOf(text) !== src.lastIndexOf(text)) {
+    notify('请保留一段连续且能在原文中唯一定位的文字', true);
+    return;
+  }
+  excerpt.value = undefined;
+  add(q.block, text, q.kind);
+}
+</script>
+<template>
+  <section class="wrap page stack" data-page-top>
+    <template v-if="!editing">
+      <div class="row">
+        <h1>我的简历</h1>
+        <Button @click="uploading = true"><Plus />新建简历</Button>
+      </div>
+      <p class="muted subtitle">每次确认都会保留一个版本。更新简历不会影响已投递的内容。</p>
+      <button class="link" v-if="failed" @click="load()">简历加载失败，重新加载</button>
+      <div class="panel intro-flow" v-else-if="!loading && !result.counts['']">
+        <div class="resume-intro">
+          <img src="./assets/resume.svg" alt="" />
+          <div>
+            <h2>添加你的第一份简历</h2>
+            <p>上传 PDF、Word 或粘贴简历内容，保留原文以便校对。</p>
+            <Button @click="uploading = true"><UploadCloud />上传简历</Button>
+          </div>
+        </div>
+        <div class="steps">
+          <div>
+            <ScanText /><strong>提取经历</strong>
+            <p>用 AI 整理项目、技能与工作经历，也可手动补充。</p>
+          </div>
+          <div>
+            <FileCheck2 /><strong>对照原文校对</strong>
+            <p>预览 PDF，引用原文，确认后保存为可投递版本。</p>
+          </div>
+          <div>
+            <Send /><strong>选择岗位投递</strong>
+            <p>在岗位详情中预览匹配度，再决定是否投递。</p>
+          </div>
+        </div>
+      </div>
+      <div v-else-if="loading && !result.items.length" role="status">正在加载简历…</div>
+      <template v-else>
+        <div class="tab-row">
+          <button v-for="tab in tabs" :key="tab" :aria-pressed="filter === tab" @click="selectTab(tab)">
+            {{ tab }} <span>{{ result.counts[tab === '全部' ? '' : tab] || 0 }}</span>
+          </button>
+        </div>
+        <div v-if="!result.items.length" class="empty">
+          <FileCheck2 />没有{{ filter }}的简历<button class="link" @click="selectTab('全部')">
+            查看全部版本
+          </button>
+        </div>
+        <div class="panel row flex-wrap file-row" v-for="r in result.items" :key="r.id">
+          <div class="actions flex-nowrap!">
+            <span class="file-icon" :class="{ pdf: r.fileType === 'pdf' }"
+              ><FileText /><b>{{ r.fileType?.toUpperCase() || 'TXT' }}</b></span
+            >
+            <div>
+              <h3>{{ r.title }} · V{{ r.version_no }}</h3>
+              <div class="actions mt-2">
+                <span class="status" :class="{ ok: r.confirmed }"
+                  ><CheckCircle2 v-if="r.confirmed" :size="14" />{{
+                    r.confirmed ? '已确认' : '待校对'
+                  }}</span
+                ><small>{{ time(r.created_at) }}</small>
+              </div>
+            </div>
+          </div>
+          <div class="actions">
+            <button
+              v-if="r.fileType === 'pdf'"
+              class="link with-icon"
+              @click="view(r.resumeId, r.title)"
+            >
+              <Eye />预览 PDF
+            </button>
+            <a v-if="r.hasFile" :href="'/api/v1/resumes/' + r.resumeId + '/file'" class="link with-icon"
+              ><Download />下载原件</a
+            >
+            <Button :variant="r.confirmed ? 'secondary' : 'default'" @click="edit(r.id)"
+              >{{ r.confirmed ? '查看与更新' : '开始校对' }}<ArrowRight
+            /></Button>
+          </div>
+        </div>
+        <Pager label="简历版本" :data="result" :busy="loading" @change="load" />
+      </template>
+    </template>
+    <template v-else>
+      <button class="link with-icon self-start" :disabled="busy" @click="back">
+        <ArrowLeft />{{ target ? '返回投递进度' : '返回我的简历' }}
+      </button>
+      <div class="row flex-wrap">
+        <h1>{{ editing.title }}</h1>
+        <div class="actions">
+          <button
+            v-if="isPdf"
+            class="link with-icon"
+            @click="view(editing.resume_id, editing.title, false)"
+          >
+            <Eye />预览 PDF
+          </button>
+          <Button variant="secondary" @click="extract" :disabled="busy"><Sparkles />AI 提取</Button>
+        </div>
+      </div>
+      <div v-if="target" class="supplement-note">
+        <strong>补全匹配资料 · {{ target.jobTitle }}</strong>
+        <p>
+          从此次匹配的简历 V{{ editing.version_no }} 开始校对。可点「AI
+          提取」整理经历，也可逐项手动填写。提交前请核对引用内容和分类。
+        </p>
+      </div>
+      <div class="seg md:hidden!">
+        <button @click="mobile = 'source'" :class="{ active: mobile === 'source' }">简历原文</button
+        ><button @click="mobile = 'fields'" :class="{ active: mobile === 'fields' }">校对字段</button>
+      </div>
+      <div class="grid md:grid-cols-[1.2fr_1fr] gap-6">
+        <div class="panel doc" :class="{ 'max-md:hidden': mobile !== 'source' }">
+          <div v-if="isPdf" class="seg mb-3">
+            <button :class="{ active: sourceMode === 'pdf' }" @click="sourceMode = 'pdf'">
+              PDF 原件
+            </button>
+            <button :class="{ active: sourceMode === 'text' }" @click="sourceMode = 'text'">
+              提取文本
+            </button>
+          </div>
+          <h2 v-else>简历原文</h2>
+          <PdfView
+            v-if="isPdf && sourceMode === 'pdf'"
+            compact
+            v-model="page"
+            :source="editing.resume_id"
+            @expand="view(editing.resume_id, editing.title, false)"
+          />
+          <div v-else>
+            <p class="muted mt-2">
+              {{
+                isPdf
+                  ? '先选中一段文字，再点「引用此段」选择字段类型。'
+                  : '按段落或表格单元格分块，可直接引用到字段。'
+              }}
+            </p>
+            <div
+              class="line"
+              v-for="(s, i) in editing.original as string[]"
+              :key="i"
+              :id="'b' + (i + 1)"
+            >
+              <div class="row mb-2">
+                <small>第 {{ i + 1 }} {{ isPdf ? '页' : '块' }}</small
+                ><button v-if="s" class="link" @mousedown.prevent @click="cite(i + 1, s)">
+                  引用此段
+                </button>
+              </div>
+              <p v-if="!s && isPdf" class="muted">此页未提取到文字，可查看 PDF 原件并手动补充。</p>
+              <div class="pre">
+                <template
+                  v-if="selected?.block === i + 1 && selected?.text && s.includes(selected.text)"
+                  >{{ s.slice(0, s.indexOf(selected.text)) }}<mark>{{ selected.text }}</mark
+                  >{{ s.slice(s.indexOf(selected.text) + selected.text.length) }}</template
+                ><template v-else>{{ s }}</template>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="panel stack" :class="{ 'max-md:hidden': mobile !== 'fields' }">
+          <div class="row">
+            <h2>校对字段</h2>
+            <span class="status">已填 {{ kinds.length - missing.length }} / {{ kinds.length }} 类</span>
+          </div>
+          <p class="muted">
+            启用云端服务后，AI 提取会向 DeepSeek
+            发送脱敏文本。确认后，技能、项目与工作片段会由百炼计算向量。请先移除与招聘无关的个人信息。
+          </p>
+          <details>
+            <summary>如何填写工作经历与薪资？</summary>
+            <p class="muted">
+              工作经历请填写岗位及起止年月，如 2021.01–2023.12。薪资用月薪区间，如
+              15000-20000。引用时请保留原文。
+            </p>
+          </details>
+          <div v-if="editing.fields.length" class="field-list stack">
+            <div v-for="(f, i) in editing.fields" :key="i" class="box stack">
+              <div class="flex gap-2">
+                <select v-model="f.kind">
+                  <option v-for="k in kinds" :key="k">{{ k }}</option>
+                </select>
+                <select v-model="f.block">
+                  <option :value="0">本人补充</option>
+                  <option v-for="n in editing.original.length" :key="n" :value="n">
+                    第 {{ n }} {{ isPdf ? '页' : '块' }}
+                  </option>
+                </select>
+                <button aria-label="删除字段" @click="editing.fields.splice(i, 1)">
+                  <Trash2 :size="18" />
+                </button>
+              </div>
+              <small v-if="tips[f.kind]">{{ tips[f.kind] }}</small>
+              <textarea
+                v-model="f.text"
+                maxlength="1000"
+                placeholder="填写内容"
+                :rows="f.text.length > 130 ? 6 : 3"
+              />
+              <p v-if="f.kind === '技能' && f.text.length > 160" class="field-warning">
+                技能片段较长。请把项目职责、工作日期和求职意向分别归类，避免整段内容只参与技能比较。
+              </p>
+              <button class="link" v-if="f.block" @click="locate(f)">定位原文</button>
+            </div>
+          </div>
+          <div v-if="missing.length">
+            <p class="muted mb-2">尚未填写，点击补充</p>
+            <div class="actions">
+              <button class="chip with-icon" v-for="k in missing" :key="k" @click="add(0, '', k)">
+                <Plus />{{ k }}
+              </button>
+            </div>
+          </div>
+          <Button variant="outline" @click="add()"><Plus />补充字段</Button>
+          <div class="sticky bottom-2 bg-white py-2">
+            <p
+              v-if="missing.some((k) => ['技能', '工作', '项目', '岗位', '薪资'].includes(k))"
+              class="field-warning mb-3"
+            >
+              缺少{{
+                missing.filter((k) => ['技能', '工作', '项目', '岗位', '薪资'].includes(k)).join('、')
+              }}字段，对应评分项可能为 0。仅补充真实信息。
+            </p>
+            <Button
+              class="w-full"
+              :disabled="busy || !editing.fields.length"
+              @click="target ? (sharing = true) : confirm()"
+              >{{
+                busy
+                  ? '处理中…'
+                  : target
+                    ? '核对并提交新版本'
+                    : editing.confirmed
+                      ? '另存为新版本'
+                      : '确认并保存'
+              }}</Button
+            >
+          </div>
+        </div>
+      </div></template
+    >
+    <Modal
+      v-if="excerpt"
+      title="引用原文"
+      subtitle="选择内容所属的字段，保留原文里的连续片段。"
+      @close="excerpt = undefined"
+    >
+      <form class="stack" @submit.prevent="useQuote">
+        <label
+          >字段类型<select v-model="excerpt.kind" required>
+            <option disabled value="">请选择字段类型</option>
+            <option v-for="k in kinds" :key="k">{{ k }}</option>
+          </select></label
+        >
+        <label>引用内容<textarea v-model="excerpt.text" rows="8" required /></label>
+        <small :class="{ danger: excerpt.text.length > 1000 }"
+          >{{ excerpt.text.length }} / 1000 字{{
+            excerpt.text.length > 1000 ? '，请删去无关段落' : ''
+          }}</small
+        >
+        <Button :disabled="!excerpt.kind || !excerpt.text.trim() || excerpt.text.length > 1000"
+          >添加引用</Button
+        >
+      </form>
+    </Modal>
+    <Modal
+      v-if="sharing && target"
+      title="确认补全这份投递？"
+      :subtitle="target.jobTitle"
+      @close="!busy && (sharing = false)"
+    >
+      <p>
+        将另存一份已确认简历，并向本岗位招聘人员分享更新后的脱敏字段。系统会重新核对硬性条件并计算匹配度，结果可能变化。其他投递和旧报告不受影响。
+      </p>
+      <div class="actions justify-end">
+        <Button variant="secondary" :disabled="busy" @click="sharing = false">返回校对</Button
+        ><Button :disabled="busy" @click="confirm">提交并重新匹配</Button>
+      </div>
+    </Modal>
+    <Modal
+      v-if="uploading"
+      title="新建简历"
+      subtitle="仅上传自己的简历，解析后可逐项校对。"
+      @close="uploading = false"
+    >
+      <form class="stack" @submit.prevent="upload">
+        <label class="upload"
+          ><UploadCloud />{{ file ? '重新选择文件' : '选择 PDF、DOC 或 DOCX，最大 8 MB'
+          }}<input class="sr-only!" type="file" accept=".pdf,.doc,.docx" @change="choose"
+        /></label>
+        <div v-if="file" class="box actions">
+          <FileText /><span class="flex-1">{{ file.name }}</span>
+          <button
+            v-if="/\.pdf$/i.test(file.name)"
+            type="button"
+            class="link with-icon"
+            @click="view(file, file.name)"
+          >
+            <Eye />预览 PDF
+          </button>
+          <button type="button" @click="file = undefined" aria-label="移除文件">
+            <X :size="16" />
+          </button>
+        </div>
+        <label
+          >简历名称<input required maxlength="120" v-model="title" placeholder="例如：后端开发 · 校招"
+        /></label>
+        <label v-if="!file"
+          >或粘贴简历内容<textarea
+            v-model="text"
+            required
+            rows="6"
+            placeholder="按段落粘贴，每行可单独引用"
+          />
+        </label>
+        <Button :disabled="busy">{{ busy ? '提取原文中…' : '继续校对' }}</Button>
+      </form></Modal
+    >
+    <Modal v-if="preview" wide :title="preview.title" @close="preview = undefined">
+      <PdfView :source="preview.source" v-model="page" />
+    </Modal>
+  </section>
+</template>
+
+<style scoped>
+.supplement-note {
+  background: #e8f2ff;
+  color: #194d88;
+  border-radius: 16px;
+  padding: 16px 20px;
+}
+.supplement-note p {
+  font-size: 14px;
+  margin-top: 6px;
+}
+.field-warning {
+  font-size: 13px;
+  color: #865113;
+  background: #fff7e6;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.field-list textarea {
+  line-height: 1.75;
+}
+</style>

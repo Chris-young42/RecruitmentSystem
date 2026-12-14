@@ -1,0 +1,80 @@
+services:
+  frontend:
+    image: resumei/frontend:${IMAGE_TAG:-1.2.1}
+    pull_policy: never
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-18080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+  backend:
+    image: resumei/backend:${IMAGE_TAG:-1.2.1}
+    pull_policy: never
+    environment:
+      TZ: Asia/Shanghai
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SESSION_IDLE_MINUTES: ${SESSION_IDLE_MINUTES:-30}
+      SESSION_MAX_HOURS: ${SESSION_MAX_HOURS:-12}
+    networks: [default, database]
+    secrets: [mysql_password, admin_password, data_key]
+    volumes:
+      - resume_files:/data/resumes
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/actuator/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+      start_period: 30s
+  db:
+    image: resumei/mysql:8.0.46
+    platform: linux/amd64
+    pull_policy: never
+    environment:
+      MYSQL_DATABASE: resumei
+      MYSQL_USER: resumei
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/mysql_root_password
+      MYSQL_PASSWORD_FILE: /run/secrets/mysql_password
+    secrets:
+      - mysql_root_password
+      - mysql_password
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - database
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$$(cat /run/secrets/mysql_password)"
+          mysql --protocol=tcp -h 127.0.0.1 -u resumei -D resumei
+          -e 'SELECT 1' > /dev/null
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+networks:
+  database:
+    internal: true
+
+volumes:
+  mysql_data:
+  resume_files:
+
+secrets:
+  admin_password:
+    file: ${RESUMEI_SECRETS_DIR:-./offline/secrets}/admin_password
+  data_key:
+    file: ${RESUMEI_SECRETS_DIR:-./offline/secrets}/data_key
+  mysql_root_password:
+    file: ${RESUMEI_SECRETS_DIR:-./offline/secrets}/mysql_root_password
+  mysql_password:
+    file: ${RESUMEI_SECRETS_DIR:-./offline/secrets}/mysql_password

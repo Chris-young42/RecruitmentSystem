@@ -1,0 +1,14 @@
+/offline/images/*.tar
+/offline/secrets/
+/.env
+/resumei-*.tar
+/*.log
+/backend/.m2/
+/backend/target/
+/frontend/node_modules/
+/frontend/.npm/
+/frontend/dist/
+/frontend/test-results/
+/frontend/playwright-report/
+/offline/deps/
+/.local/
