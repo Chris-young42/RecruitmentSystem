@@ -268,7 +268,7 @@ class Jobs {
     long v = num(j, "draft");
     var d = c.one("select original,state from job_version where id=?", v);
     conflict("DRAFT".equals(d.get("state")));
-    return tasks.enqueue("JOB", v, val(d, "original"));
+    return tasks.enqueue("JOB", v, "skills-v2:" + val(d, "original"));
   }
 
   @PostMapping("/jobs/{id}/transitions")

@@ -14,7 +14,8 @@ const failure = reactive(new Map<number, string>());
 const fetching = new Set<number>();
 const root = ref<HTMLElement>();
 const focusId = ref('');
-const needsAttention = (it: Row) => ['negative', 'attention', 'neutral'].includes(verdict(it));
+const needsAttention = (it: Row) =>
+  (it.reason && it.value < 0.7) || ['negative', 'attention', 'neutral'].includes(verdict(it));
 const filters = computed(() =>
   [
     { label: '全部', items: items.value },
@@ -106,11 +107,15 @@ defineExpose({ locate });
                 :size="14"
               />{{ it.judgment }}</span
             >
+            <small class="low term" v-if="it.matchedTerm"
+              >来自{{ it.matchedField }} · {{ it.matchedTerm }}</small
+            >
             <small
               v-if="it.judgment === '未找到足够依据' && typeof it.similarity === 'number'"
               class="low"
               >相似度 {{ point(it.similarity * 100) }}% · 计 0 分</small
             >
+            <small v-else-if="it.reason">{{ point(it.value * 100) }} / 100</small>
             <small v-else-if="it.dimension >= 0 && !report.details.warning"
               >{{ point(it.value * 100) }}%</small
             >
@@ -129,6 +134,7 @@ defineExpose({ locate });
             it.verificationId ? '核实 #' + it.verificationId : '暂无依据'
           }}</span>
         </div>
+        <p v-if="it.reason" class="ai-reason">{{ it.reason }}</p>
         <div v-if="expanded.has(it.id)" class="quotes">
           <div v-if="manual(it)" class="review-note">
             <b>核实记录 #{{ it.verificationId }}</b>
@@ -271,6 +277,10 @@ article:focus {
   font-size: 12px;
   color: #61718b;
 }
+.judgment .term {
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
 .judgment .low {
   flex-basis: 100%;
 }
@@ -308,6 +318,21 @@ button.open-ref {
 }
 .open-ref:hover {
   text-decoration: underline;
+}
+.ai-reason {
+  margin: -5px 15px 14px;
+  padding-left: 31px;
+  font-size: 14px;
+  line-height: 1.8;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  color: #435875;
+}
+@container (max-width:490px) {
+  .ai-reason {
+    margin-inline: 12px;
+    padding-left: 0;
+  }
 }
 .quotes {
   display: grid;

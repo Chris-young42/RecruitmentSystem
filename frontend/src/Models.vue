@@ -10,13 +10,13 @@ const services = ref<Row[]>([
     provider: 'deepseek',
     name: 'DeepSeek Flash',
     model: 'deepseek-flash',
-    desc: '岗位画像、简历提取、匹配说明、面试问题与漏斗解读',
+    desc: '岗位画像、简历提取、人岗评分、简历评价、面试问题与漏斗解读',
   },
   {
     provider: 'bailian',
     name: '阿里云百炼',
     model: 'text-embedding-v4',
-    desc: '生成 1024 维文本向量，用于岗位要求与简历片段的语义匹配',
+    desc: '生成 1024 维文本向量，为 DeepSeek 提供相关简历片段，辅助语义检索',
   },
 ]);
 const clearing = ref<Row>(),
@@ -112,9 +112,9 @@ async function run(s: Row, op: string) {
         <h3>功能入口</h3>
         <dl class="model-uses">
           <dt>求职者</dt>
-          <dd>简历字段提取、匹配重点说明</dd>
+          <dd>简历字段提取、AI 分项评分与依据</dd>
           <dt>企业</dt>
-          <dd>岗位画像与修改建议、面试问题</dd>
+          <dd>岗位画像、AI 简历评价、面试问题</dd>
           <dt>管理员</dt>
           <dd>招聘漏斗解读</dd>
         </dl>

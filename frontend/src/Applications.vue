@@ -141,7 +141,14 @@ async function retry() {
   try {
     const result = await poll(await post('/applications/' + active.value?.id + '/rematch'));
     await load();
-    notify(labels[result.status]);
+    if (result.status === 'ERROR') {
+      const failedReport = await api('/matches/' + result.reportId);
+      notify(
+        (failedReport.details?.warning || 'AI 评分失败') +
+          (active.value?.report_id !== result.reportId ? '。已保留上次报告。' : ''),
+        true,
+      );
+    } else notify(labels[result.status]);
   } finally {
     waiting.value = false;
   }
@@ -289,6 +296,16 @@ function move(i: number) {
             ><Button variant="secondary" @click="step('REJECTED')">未通过</Button></template
           >
           <Button v-else variant="secondary" @click="step('WITHDRAWN')">撤回投递</Button>
+          <button
+            class="link with-icon"
+            v-if="next[active.status] && active.matchStatus !== 'WAITING'"
+            :disabled="waiting || editingReview"
+            @click="retry"
+          >
+            <RefreshCw :size="14" :class="{ 'animate-spin': waiting }" />{{
+              waiting ? '正在计算…' : 'AI 重新匹配'
+            }}
+          </button>
         </div>
         <details>
           <summary>流程记录 · {{ labels[active.status] }}</summary>
@@ -305,14 +322,6 @@ function move(i: number) {
           :id="active.report_id"
           :employer="employer"
         />
-        <button
-          class="link"
-          v-if="next[active.status] && !['WAITING', 'VERIFY'].includes(active.matchStatus)"
-          :disabled="waiting"
-          @click="retry"
-        >
-          {{ waiting ? '正在计算…' : '重新匹配' }}
-        </button>
       </component>
       <div v-else-if="employer" class="empty">
         <FileCheck2 />

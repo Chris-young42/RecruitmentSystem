@@ -157,6 +157,7 @@ class Models {
 
   JsonNode chat(String purpose, String format, String content, String trace) {
     ObjectNode b = obj().put("stream", false).put("max_tokens", 4096);
+    if (AiScoring.PURPOSE.equals(purpose) || "简历综合评价".equals(purpose)) b.put("temperature", 0);
     b.putObject("thinking").put("type", "disabled");
     b.putObject("response_format").put("type", "json_object");
     var messages = b.putArray("messages");

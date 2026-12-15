@@ -202,7 +202,7 @@ class Resumes {
   @PostMapping("/resume-versions/{id}/extract")
   Object extract(@PathVariable long id) {
     var r = version(id);
-    return tasks.enqueue("RESUME", id, r.get("original").toString());
+    return tasks.enqueue("RESUME", id, "skills-v2:" + r.get("original"));
   }
 
   @PostMapping("/resume-versions/{id}/confirm")

@@ -60,8 +60,8 @@ async function setupReview(correction = false) {
     original: '要求本科及以上，掌握缓存技术',
     profile: {
       skillsRequired: true,
-      skills: 'Redis',
-      ...(correction ? { bonus: 'Java', projects: '订单开发' } : {}),
+      skills: correction ? 'Kubernetes' : 'Redis',
+      ...(correction ? { bonus: 'Spring Boot', projects: '订单开发' } : {}),
       degree: correction ? '' : '本科',
       months: correction ? 12 : 0,
     },
@@ -70,14 +70,19 @@ async function setupReview(correction = false) {
   await call(hr, 'jobs/' + job.id + '/transitions', { status: 'PENDING' });
   await call(a, 'admin/reviews', { id: job.versionId, kind: 'job', approve: true });
   const cv = await candidate.post('resumes', {
-    multipart: { title: '应用开发简历', text: correction ? 'Redis\n应用工程师' : '应用开发' },
+    multipart: {
+      title: '应用开发简历',
+      text: correction
+        ? '一期负责 K8s 部署，未使用 Spring Boot\n应用工程师\n二期使用 SpringBoot3 开发接口'
+        : '应用开发',
+    },
     headers: { 'X-CSRF-TOKEN': (await call(candidate, 'auth/csrf')).token },
   });
   const version = await call(
     candidate,
     'resume-versions/' + (await cv.json()).id + '/confirm',
     correction
-      ? [{ kind: '工作', text: 'Redis', block: 1 }]
+      ? [{ kind: '工作', text: '一期负责 K8s 部署，未使用 Spring Boot', block: 1 }]
       : [
           { kind: '岗位', text: '应用开发', block: 1 },
           { kind: '薪资', text: '15000-18000', block: 0 },
@@ -90,8 +95,8 @@ async function setupReview(correction = false) {
   });
   await expect.poll(async () => (await call(candidate, 'tasks/' + result.taskId)).status).toBe('DONE');
   const report = await call(hr, 'matches/' + result.reportId);
-  expect(report.status).toBe(correction ? 'SCORED' : 'VERIFY');
-  return { hr, candidate, report, id: result.applicationId, create };
+  expect(report.status).toBe(correction ? 'ERROR' : 'VERIFY');
+  return { admin: a, hr, candidate, report, id: result.applicationId, create };
 }
 
 test('企业逐项核实、手机端补充、重算、纠错、归档与权限隔离', async ({ browser }) => {
@@ -227,8 +232,8 @@ test('企业逐项核实、手机端补充、重算、纠错、归档与权限�
   await decide(second, '重新核实', '更正上次核实，重新查看学历凭证');
   await expect(second).toContainText('请求补充', { timeout: 12000 });
   await decide(second, '确认符合', '已核对本科毕业证明');
-  await expect(company.locator('.score')).toContainText('100 分', { timeout: 12000 });
-  expect((await app()).matchStatus).toBe('SCORED');
+  await expect(company.locator('.score')).toContainText('计算异常', { timeout: 12000 });
+  expect((await app()).matchStatus).toBe('ERROR');
   expect((await call(hr, 'matches/' + report.id)).status).toBe('VERIFY');
   await company.getByText(/历史报告 ·/).click();
   await company.locator('details[open] button.line').first().click();
@@ -238,7 +243,7 @@ test('企业逐项核实、手机端补充、重算、纠错、归档与权限�
   const retry = await call(candidate, 'applications/' + id + '/rematch', {});
   await expect.poll(async () => (await call(candidate, 'tasks/' + retry.taskId)).status).toBe('DONE');
   const latest = await app();
-  expect(latest.score).toBe(100);
+  expect(latest.score).toBeNull();
   expect(latest.resume_version).toBe(report.resume_version);
   const record = await call(candidate, 'matches/' + latest.report_id);
   expect(record.verification).toHaveLength(8);
@@ -251,7 +256,7 @@ test('企业逐项核实、手机端补充、重算、纠错、归档与权限�
 
 test('补全已投递简历，原报告可回看，后续重算使用补全版本', async ({ browser }) => {
   const { candidate, hr, report, id, create } = await setupReview(true);
-  expect(report.score).toBe(0);
+  expect(report.score).toBeNull();
   const path = 'applications/' + id + '/supplement';
   const other = (await create('CANDIDATE', 'wronguser')).ctx;
   await call(other, path, { reportId: report.id }, 'POST', 403);
@@ -269,16 +274,20 @@ test('补全已投递简历，原报告可回看，后续重算使用补全版�
   });
   await p.goto('http://127.0.0.1:18081/applications');
   await p.locator('[data-app]').first().click();
-  await expect(p.locator('.explanation')).toContainText('缺少岗位、薪资');
+  await expect(p.locator('.report')).toContainText('未配置 DeepSeek');
+  await expect(p.locator('.assessment')).toHaveCount(0);
   await p.getByText('补全资料并重新匹配').click();
-  await p.getByText('引用此段').last().click();
+  await expect(p.locator('.skill-hints')).toContainText('SpringBoot3');
+  await p.getByText('核对并引用').click();
+  await p.getByRole('dialog').locator('select').selectOption({ label: '工作' });
+  await p.getByText('添加引用').click();
+  await p.getByText('引用此段').nth(1).click();
   const modal = p.getByRole('dialog');
   await modal.locator('select').selectOption({ label: '岗位' });
   await modal.getByText('添加引用').click();
   await p.getByRole('button', { name: '薪资', exact: true }).click();
   await p.locator('.field-list textarea').last().fill('15-20K');
   for (const [kind, value] of [
-    ['技能', 'Java'],
     ['项目', '订单开发'],
     ['工作', '2022.01–2022.12 负责订单开发'],
   ]) {
@@ -295,26 +304,62 @@ test('补全已投递简历，原报告可回看，后续重算使用补全版�
   }
   await p.getByText('核对并提交新版本').click();
   await modal.getByText('提交并重新匹配').click();
-  await expect(p.locator('.score')).toContainText('100 分', { timeout: 14000 });
+  await expect(p.locator('.score')).toContainText('计算异常', { timeout: 14000 });
   const updated = (await call(candidate, 'applications'))[0];
   expect(updated.resume_version).toBe(report.resume_version);
   expect(updated.report_id).not.toBe(report.id);
-  expect((await call(hr, 'matches/' + report.id)).score).toBe(0);
+  expect((await call(hr, 'matches/' + report.id)).score).toBeNull();
   await call(candidate, path, { reportId: report.id }, 'POST', 409);
   await p.locator('[data-item=J1] button.open-ref').click();
-  await p.locator('[data-item=J5] button.open-ref').click();
-  await expect(p.locator('.evidence-quote')).toHaveCount(2);
-  await expect(p.locator('[data-item=J5]')).toContainText('原文第 2 段');
+  await expect(p.locator('.evidence-quote')).toHaveCount(1);
+  await expect(p.locator('[data-item=J1]')).toContainText('原文第 1 段');
+  await call(candidate, 'matches/' + updated.report_id + '/assessment', {}, 'POST', 403);
+  await call(hr, 'matches/' + updated.report_id + '/assessment', {}, 'POST', 400);
+  const detail = await call(hr, 'matches/' + updated.report_id);
+  expect(
+    detail.fields.some((f: any) => f.field_name === '工作' && f.quote.includes('SpringBoot3')),
+  ).toBeTruthy();
+  expect(detail.details.scoring).toContain('deepseek-flash');
   await p.setViewportSize({ width: 375, height: 844 });
-  await expect(p.locator('[data-item=J5]')).toContainText('应用工程师');
+  await expect(p.locator('[data-item=J1]')).toContainText('K8s');
   expect(await p.locator('.report').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(2);
   const phone = await browser.newPage({
     storageState: await hr.storageState(),
     viewport: { width: 390, height: 844 },
   });
+  // Render a cited AI response without requiring a paid API key.
+  const cite = detail.fields.find((f: any) => f.field_name === '薪资').id;
+  const point = { text: '求职者提供了期望月薪区间，面试时可进一步确认。', evidence: [cite] };
+  await phone.route('**/matches/' + updated.report_id, (route) => {
+    const details = structuredClone(detail.details);
+    Object.assign(details, { scores: [0.8, 0.72, 0.7, 0.9], warning: undefined });
+    Object.assign(details.items[5], {
+      value: 0.9,
+      judgment: '充分匹配',
+      reason: '月薪区间重合',
+      evidence: [cite],
+    });
+    return route.fulfill({ json: { ...detail, details, score: 78, status: 'SCORED' } });
+  });
+  await phone.route('**/matches/' + updated.report_id + '/assessment', (route) =>
+    route.fulfill({ json: { taskId: 999998 } }),
+  );
+  await phone.route('**/tasks/999998', (route) =>
+    route.fulfill({
+      json: {
+        status: 'DONE',
+        result: { overview: point, strengths: [], gaps: [], questions: [point] },
+      },
+    }),
+  );
   await phone.goto('http://127.0.0.1:18081/candidates');
   await phone.locator('[data-app]').first().click();
+  await phone.getByText('生成简历评价').click();
+  await expect(phone.locator('.assessment')).toContainText('期望月薪区间');
+  await phone.locator('.assessment summary').first().click();
+  await expect(phone.locator('.assessment blockquote').first()).toContainText('15-20K');
   const last = phone.locator('[data-item=J6]');
+  await expect(last).toContainText('月薪区间重合');
   await last.locator('button.open-ref').click();
   await last.locator('blockquote').scrollIntoViewIfNeeded();
   await expect(last.locator('blockquote')).toBeInViewport();
@@ -329,8 +374,87 @@ test('补全已投递简历，原报告可回看，后续重算使用补全版�
   const retry = await call(hr, 'applications/' + id + '/rematch', {});
   await expect.poll(async () => (await call(hr, 'tasks/' + retry.taskId)).status).toBe('DONE');
   const latest = await call(hr, 'matches/' + retry.reportId);
-  expect(latest.details.scores).toEqual([1, 1, 1, 1]);
+  expect(latest.details.scores).toBeUndefined();
+  expect(latest.details.items[0].matchedTerm).toBe('K8s');
+  expect(latest.details.items[1].judgment).toBe('待计算');
+  await call(hr, 'matches/' + report.id + '/skill-suggestions', undefined, 'GET', 403);
+  await call(other, 'matches/' + report.id + '/skill-suggestions', undefined, 'GET', 403);
   expect(latest.resume_version).not.toBe(report.resume_version);
-  expect(latest.score).toBe(100);
+  expect(latest.score).toBeNull();
   await p.close();
+});
+
+test('跨页筛选、岗位排序、审核与待办定位', async ({ browser }) => {
+  test.setTimeout(110000);
+  const { hr, candidate, admin, id, report } = await setupReview();
+  const tag = '分页' + randomBytes(3).toString('hex');
+  const jobs = [];
+  for (let i = 0; i < 11; i++) {
+    const job = await call(hr, 'jobs', {
+      title: tag + '岗位' + i,
+      category: '开发',
+      city: '杭州',
+      low: 10000,
+      high: 20000 + i,
+      original: '负责服务开发',
+      profile: { skills: '后端', months: 0 },
+      weights: [100, 0, 0, 0],
+    });
+    jobs.push(job);
+    await call(hr, 'jobs/' + job.id + '/transitions', { status: 'PENDING' });
+  }
+  const queue = await call(admin, 'admin/reviews?page=1&size=5');
+  expect(queue.total).toBeGreaterThanOrEqual(11);
+  expect(queue.items).toHaveLength(5);
+  expect(queue.items[0].profile.skills).toBe('后端');
+  const last = await call(hr, 'employer/jobs?page=99&size=5&state=PENDING');
+  expect(last.page).toBe(3);
+  expect(last.items).toHaveLength(1);
+  expect(last.counts.OPEN).toBe(1);
+  const p = await browser.newPage({
+    storageState: await hr.storageState(),
+    viewport: { width: 1440, height: 940 },
+  });
+  await p.goto('http://127.0.0.1:18081/employer');
+  await expect(p.locator('.file-row')).toHaveCount(10);
+  await p.getByRole('button', { name: '下一页' }).click();
+  await expect(p.locator('.file-row')).toHaveCount(2);
+  await p.getByRole('button', { name: /招聘中/ }).click();
+  await expect(p.locator('.file-row')).toHaveCount(1);
+  await p.getByRole('button', { name: /全部/ }).click();
+  await p.setViewportSize({ width: 375, height: 844 });
+  await p.getByLabel('每页条数').selectOption('5');
+  await expect(p.locator('.file-row')).toHaveCount(5);
+  await p.getByLabel('跳转页码').fill('3');
+  await p.getByLabel('跳转页码').press('Enter');
+  await expect(p.locator('.file-row')).toHaveCount(2);
+  expect(await p.locator('.pager').evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThan(2);
+  await p.close();
+  for (const job of jobs) {
+    await call(admin, 'admin/reviews', { id: job.versionId, kind: 'job', approve: true });
+    await call(candidate, 'applications', {
+      jobId: job.id,
+      jobVersion: job.versionId,
+      resumeVersion: report.resume_version,
+    });
+  }
+  const sorted = await call(candidate, 'jobs?sort=pay&page=2&size=5&q=' + encodeURIComponent(tag));
+  expect(sorted.total).toBe(11);
+  expect(sorted.items.map((j: any) => j.high)).toEqual([20005, 20004, 20003, 20002, 20001]);
+  const focused = await call(candidate, 'applications?focus=' + id + '&page=1&size=5');
+  expect(focused.page).toBe(3);
+  expect(focused.items.at(-1).id).toBe(id);
+  const user = await browser.newPage({
+    storageState: await candidate.storageState(),
+    viewport: { width: 390, height: 844 },
+  });
+  await user.goto('http://127.0.0.1:18081/applications?show=' + id);
+  await expect(user.getByRole('dialog')).toContainText('待核实');
+  await user.close();
+  const audit = await call(admin, 'admin/audits?page=1&size=5&q=' + encodeURIComponent('审核'));
+  expect(audit.total).toBeGreaterThanOrEqual(11);
+  expect(audit.items.length).toBe(5);
+  await call(candidate, 'admin/audits?page=1&size=5', undefined, 'GET', 403);
+  await call(candidate, 'jobs?page=1&size=101', undefined, 'GET', 400);
+  await call(candidate, 'resumes?page=0', undefined, 'GET', 400);
 });

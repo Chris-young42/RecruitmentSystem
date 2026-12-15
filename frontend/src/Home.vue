@@ -57,7 +57,7 @@ const tips = [
   { icon: Send, title: '跟踪进度', note: '查看投递与面试', path: '/applications' },
 ];
 const dimensions = [
-  ['技能语义', '将岗位技能与简历中的技能、项目描述对照，识别意思相近的表达。'],
+  ['技能语义', '结合实际工作、项目和技术应用，识别不同写法、相近经验和可迁移能力。'],
   ['项目相关性', '比较岗位职责与你在项目中承担的任务，查看哪些要求有原文支持。'],
   ['工作经历', '结合相关经历与岗位要求的年限，核对工作内容和起止年月。'],
   ['求职意向', '比较目标岗位和薪资区间。若工作地点是硬性条件，系统会先核对城市。'],
@@ -383,7 +383,7 @@ async function submit(apply: boolean) {
       </div>
     </div>
     <p class="box muted">
-      系统先检查硬性条件，再按岗位设定的权重评分。你可以查看各项依据，最终决定由招聘人员作出。
+      系统先核实硬性条件，再由 DeepSeek 逐项评估并说明依据，系统按岗位权重合计。最终决定由招聘人员作出。
     </p>
   </Modal>
   <Modal
@@ -424,6 +424,10 @@ async function submit(apply: boolean) {
             </option>
           </select></label
         >
+        <p class="muted text-sm">
+          预览或投递时，DeepSeek
+          会结合岗位与已确认的脱敏简历字段评分。企业可对已投递的资料生成简历评价。
+        </p>
         <div v-if="!confirm" class="actions">
           <Button variant="secondary" :disabled="!!busy" @click="submit(false)">{{
             busy ? '处理中…' : '预览匹配度'

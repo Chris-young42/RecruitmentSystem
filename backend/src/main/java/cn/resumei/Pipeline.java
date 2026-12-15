@@ -77,10 +77,10 @@ class Pipeline {
             candidate,
             v,
             r,
-            Models.VEC + ":1024:v1");
+            AiScoring.VERSION);
     if (app != null)
       c.db.update("update application set report_id=? where id=? and report_id is null", id, app);
-    var result = tasks.enqueue("MATCH", id, "v1");
+    var result = tasks.enqueue("MATCH", id, AiScoring.VERSION);
     result.put("reportId", id);
     if (app != null) result.put("applicationId", app);
     return result;
@@ -122,6 +122,23 @@ class Pipeline {
     return a;
   }
 
+  boolean canSupplement(long app, String status) {
+    return Set.of("SCORED", "ERROR").contains(status)
+        || ("VERIFY".equals(status)
+            && c.count("select count(*) from verification_event where application_id=?", app) == 0);
+  }
+
+  @GetMapping("/matches/{id}/skill-suggestions")
+  Object suggestions(@PathVariable long id) {
+    role("CANDIDATE");
+    var report = match(id);
+    allow(num(report, "candidate_id") == uid());
+    var cv = resumes.version(num(report, "resume_version"));
+    var job = c.one("select profile from job_version where id=?", report.get("job_version"));
+    return SkillMatcher.suggestions(
+        json(val(job, "profile")), (JsonNode) cv.get("fields"), (JsonNode) cv.get("original"));
+  }
+
   // Bind the new, explicitly shared version to this application only.
   @PostMapping("/applications/{id}/supplement")
   @Transactional
@@ -130,7 +147,7 @@ class Pipeline {
     var a = lockActive(id);
     conflict(
         num(a, "report_id") == body.path("reportId").asLong()
-            && Set.of("SCORED", "ERROR").contains(val(a, "matchStatus")));
+            && canSupplement(id, val(a, "matchStatus")));
     long before = num(a, "matchVersion");
     long version = resumes.saveConfirmed(before, body.path("fields"), false);
     conflict(version != before);
@@ -152,7 +169,7 @@ class Pipeline {
     return own
         ? "a.candidate_id=?"
         : "co.status='APPROVED' and exists(select 1 from job_member jm where jm.job_id=a.job_id and"
-              + " jm.user_id=?)";
+            + " jm.user_id=?)";
   }
 
   private static String todo(boolean own) {
@@ -358,7 +375,7 @@ select a.*,v.title,v.version_no,co.name company,m.score,m.status matchStatus,m.m
           current
               && is("CANDIDATE")
               && STEPS.containsKey(val(info, "status"))
-              && Set.of("SCORED", "ERROR").contains(val(r, "status")));
+              && canSupplement(app, val(r, "status")));
       r.put(
           "canVerify",
           current && STEPS.containsKey(val(info, "status")) && !"WAITING".equals(r.get("status")));
@@ -377,6 +394,18 @@ select a.*,v.title,v.version_no,co.name company,m.score,m.status matchStatus,m.m
       var qs = c.db.queryForList("select * from interview_question where report=? order by id", id);
       qs.forEach(q -> q.put("draft", json(val(q, "draft"))));
       r.put("questions", qs);
+      var assessment =
+          c.find(
+              "select id,status,result,updated_at from ai_task where kind='ASSESSMENT' and target=?"
+                  + " and owner=? order by id desc limit 1",
+              id,
+              uid());
+      if (assessment != null) {
+        if ("DONE".equals(assessment.get("status")))
+          r.put("assessment", json(c.open(assessment.get("result"))));
+        else if (Set.of("WAITING", "RUNNING").contains(val(assessment, "status")))
+          r.put("assessmentTask", assessment.get("id"));
+      }
       var fields =
           c.db.queryForList(
               "select id,field_name,quote,source,block_no,start_pos,end_pos from evidence where"
@@ -424,6 +453,22 @@ select a.*,v.title,v.version_no,co.name company,m.score,m.status matchStatus,m.m
   void resolve(@PathVariable long id, @RequestBody JsonNode b) {
     c.db.update("update feedback set outcome=? where id=?", req(b, "outcome", 500), id);
     c.audit("处理反馈", id);
+  }
+
+  @PostMapping("/matches/{id}/assessment")
+  Object assess(@PathVariable long id) {
+    role("EMPLOYER");
+    var report = match(id);
+    check(
+        c.count(
+                "select count(*) from application where id=? and report_id=?",
+                report.get("application_id"),
+                id)
+            == 1,
+        "请打开最新的匹配报告");
+    check(tasks.models.ready("deepseek"), "未配置 DeepSeek，请联系管理员");
+    c.audit("生成候选人简历评价", id);
+    return tasks.enqueue("ASSESSMENT", id, "review-v1");
   }
 
   @PostMapping("/matches/{id}/questions")

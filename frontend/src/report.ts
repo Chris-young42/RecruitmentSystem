@@ -42,7 +42,7 @@ export function breakdown(report: Row) {
         ) {
           reasons.push(
             [
-              '缺少可比较的技能或项目字段。',
+              details.skillRule ? '缺少可比较的技能、项目或工作字段。' : '缺少可比较的技能或项目字段。',
               '缺少项目字段，无法比较岗位职责。',
               '缺少工作字段，无法核对相关经历。',
             ][i],
@@ -50,6 +50,8 @@ export function breakdown(report: Row) {
         } else if (i === 2 && concerns.some((it) => it.judgment === '未找到明确起止月份')) {
           reasons.push('请核对工作经历中的起止年月。');
         } else {
+          if (concerns.some((it) => it.judgment === '未发现肯定证据'))
+            reasons.push('仅发现否定描述或易混淆的名称，请检查原文。');
           const low = concerns.filter(
             (it) => it.judgment === '未找到足够依据' && typeof it.similarity === 'number',
           );

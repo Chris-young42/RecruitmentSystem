@@ -25,6 +25,19 @@ import { api, post, poll, notify, time, type Row } from './api';
 const route = useRoute(),
   router = useRouter();
 const target = ref<Row>();
+const suggestions = ref<Row[]>([]);
+const available = computed(() =>
+  suggestions.value.filter(
+    (s) =>
+      !editing.value?.fields.some(
+        (f: Row) =>
+          f.text === s.text && f.block === s.block && ['工作', '项目', '技能'].includes(f.kind),
+      ),
+  ),
+);
+function reviewQuote(s: Row) {
+  excerpt.value = { kind: '技能', block: s.block, text: s.text };
+}
 const sharing = ref(false);
 const excerpt = ref<{ kind: string; block: number; text: string }>();
 const tips: Record<string, string> = {
@@ -76,6 +89,7 @@ onMounted(async () => {
     }
     target.value = r;
     await edit(r.resume_version);
+    suggestions.value = await api('/matches/' + r.id + '/skill-suggestions');
   }
 });
 function back() {
@@ -301,6 +315,17 @@ function useQuote() {
           提取」整理经历，也可逐项手动填写。提交前请核对引用内容和分类。
         </p>
       </div>
+      <details class="skill-hints" open v-if="available.length">
+        <summary>原文中可能遗漏的技能 · {{ available.length }}</summary>
+        <p>仅你可见。请核对上下文，确认是自己的经历后再引用。提交新版本前不会用于评分。</p>
+        <article v-for="s in available" :key="s.requirement">
+          <div class="row flex-wrap">
+            <b>{{ s.requirement }}</b><small>第 {{ s.block }} {{ isPdf ? '页' : '段' }}</small>
+          </div>
+          <p>{{ s.text }}</p>
+          <button type="button" class="link" @click="reviewQuote(s)">核对并引用</button>
+        </article>
+      </details>
       <div class="seg md:hidden!">
         <button @click="mobile = 'source'" :class="{ active: mobile === 'source' }">简历原文</button
         ><button @click="mobile = 'fields'" :class="{ active: mobile === 'fields' }">校对字段</button>
@@ -360,8 +385,8 @@ function useQuote() {
             <span class="status">已填 {{ kinds.length - missing.length }} / {{ kinds.length }} 类</span>
           </div>
           <p class="muted">
-            启用云端服务后，AI 提取会向 DeepSeek
-            发送脱敏文本。确认后，技能、项目与工作片段会由百炼计算向量。请先移除与招聘无关的个人信息。
+            启用云端服务后，AI 提取会向 DeepSeek 发送脱敏文本。匹配时，DeepSeek
+            读取已确认的脱敏字段进行评分，百炼辅助检索。请先移除与招聘无关的个人信息。
           </p>
           <details>
             <summary>如何填写工作经历与薪资？</summary>
@@ -519,6 +544,35 @@ function useQuote() {
 </template>
 
 <style scoped>
+.skill-hints {
+  background: white;
+  border: 1px solid #dfe8f4;
+  border-radius: 16px;
+  padding: 18px 20px;
+  max-height: 23rem;
+  overflow: auto;
+}
+.skill-hints summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.skill-hints p {
+  font-size: 14px;
+  line-height: 1.75;
+  color: #435778;
+  margin: 7px 0;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.skill-hints article {
+  border-top: 1px solid #e6ecf5;
+  margin-top: 12px;
+  padding-top: 12px;
+}
+.skill-hints button {
+  font-size: 14px;
+}
+
 .supplement-note {
   background: #e8f2ff;
   color: #194d88;

@@ -72,7 +72,11 @@ class Tasks {
   Object read(@PathVariable long id) {
     var r =
         c.one(
-            "select id,kind,target,status,error,result from ai_task where id=? and owner=?",
+            "select id,kind,target,status,error,result from ai_task where id=? and owner=? and"
+                + " (kind<>'ASSESSMENT' or exists (select 1 from match_report m join application a"
+                + " on a.id=m.application_id join job_member jm on jm.job_id=a.job_id join job j on"
+                + " j.id=a.job_id join company co on co.id=j.company_id where m.id=ai_task.target"
+                + " and jm.user_id=ai_task.owner and co.status='APPROVED'))",
             id,
             uid());
     if (r.get("result") != null) r.put("result", json(c.open(r.get("result"))));
@@ -166,7 +170,7 @@ class Tasks {
           models.chat(
               "岗位画像",
               "输出 JSON 示例"
-                  + " {\"skills\":\"必备技能，逗号分隔\",\"bonus\":\"加分技能\",\"degree\":\"本科\",\"certificate\":\"\",\"months\":12,\"city\":\"\",\"salary\":\"\",\"projects\":\"职责关键词，逗号分隔\",\"suggestions\":\"指出职责重复、矛盾和模糊点\"}。未提及用空串或0。",
+                  + " {\"skills\":\"必备技能，逗号分隔\",\"bonus\":\"加分技能\",\"degree\":\"本科\",\"certificate\":\"\",\"months\":12,\"city\":\"\",\"salary\":\"\",\"projects\":\"职责关键词，逗号分隔\",\"suggestions\":\"指出职责重复、矛盾和模糊点\"}。技能和加分项请逐项保留技术名，去掉熟悉、掌握等引导语，不能合并多个技能，不能补充原文没有的要求。未提及用空串或0。",
               val(r, "original"),
               trace);
       if (!p.path("skills").isTextual()
@@ -191,7 +195,7 @@ class Tasks {
           models.chat(
               "简历提取",
               "按从1起的文本块序号提取。每条 text"
-                  + " 需为块内唯一、连续的逐字原文，重复短词请带上相邻上下文。按类型分开提取，禁止把整页当技能。项目保留真实职责，工作包含日期范围，岗位和薪资仅提取明确求职意向，缺失则跳过。类型限"
+                  + " 需为块内唯一、连续的逐字原文，重复短词请带上相邻上下文。注意从项目和工作描述保留实际使用的技术栈与别名，不能将否定表述或学习计划当作已掌握技能。按类型分开提取，禁止把整页当技能。项目保留真实职责，工作包含日期范围，岗位和薪资仅提取明确求职意向，缺失则跳过。类型限"
                   + " "
                   + allowed
                   + "。JSON 示例 {\"fields\":[{\"kind\":\"技能\",\"text\":\"Java\",\"block\":1}]}。",
@@ -210,6 +214,15 @@ class Tasks {
           out.addObject().put("kind", str(f, "kind")).put("text", text).put("block", i + 1);
       }
       return out;
+    }
+    if (kind.equals("ASSESSMENT")) {
+      var data =
+          c.one(
+              "select v.title,v.category,v.original,v.profile,r.fields from match_report m join"
+                  + " job_version v on m.job_version=v.id join resume_version r on"
+                  + " r.id=m.resume_version where m.id=?",
+              id);
+      return AiScoring.assess(models, data, json(c.open(data.get("fields"))), trace);
     }
     if (kind.equals("QUESTIONS")) {
       var r = c.one("select details,resume_version from match_report where id=?", id);

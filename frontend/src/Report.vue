@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Assessment from './Assessment.vue';
 import HistoryPages from './HistoryPages.vue';
 import { ref, onMounted, computed } from 'vue';
 import { api, labels, post, poll, notify, names, time, type Row } from './api';
@@ -75,11 +76,24 @@ async function send() {
       <dd>#{{ data.id }}</dd>
       <dt>生成时间</dt>
       <dd>{{ time(data.created_at) }}</dd>
-      <dt>向量模型</dt>
+      <dt>{{ data.details?.scoring ? '评分模型' : '向量模型' }}</dt>
       <dd>{{ data.model }}</dd>
+      <template v-if="data.details?.retriever"
+        ><dt>语义检索</dt>
+        <dd>{{ data.details.retriever }}</dd></template
+      >
       <dt>版本编号</dt>
       <dd>岗位 #{{ data.job_version }}　简历 #{{ data.resume_version }}</dd>
     </dl>
+    <p
+      class="muted text-sm"
+      v-if="
+        data.score != null && !data.details?.scoring && data.current && data.canVerify && !historical
+      "
+    >
+      这是旧版评分。点击「AI 重新匹配」可按当前简历生成新报告，原报告将保留。
+    </p>
+    <Assessment v-if="employer" :report="data" :historical="historical" />
     <p v-if="data.status === 'WAITING'" class="box muted" role="status">
       正在核对条件并计算匹配度，完成后会自动更新。
     </p>
@@ -90,7 +104,11 @@ async function send() {
       这是投递前的试算。可先在「我的简历」补齐下列待核实项，再选用新版本试算。投递后由企业核实。
     </p>
     <div v-if="data.score != null" class="summary-block">
-      <div class="metric-heading"><strong>分项得分</strong><small>得分 / 满分</small></div>
+      <div class="metric-heading">
+        <strong>{{ data.details.scoring ? 'DeepSeek 分项评分' : '分项得分 · 旧版规则' }}</strong><small
+          >得分 / 满分</small
+        >
+      </div>
       <div v-for="(row, i) in scores" :key="row.name" class="metric" :style="{ '--accent': colors[i] }">
         <span>{{ row.name }}</span>
         <div class="track" role="meter" :aria-label="row.name" :aria-valuenow="row.score * 100">
@@ -101,7 +119,14 @@ async function send() {
         </div>
         <small v-else>未计分</small>
       </div>
-      <div class="explanation" v-if="reasons.length">
+      <div class="explanation" v-if="data.details.scoring">
+        <p class="context">
+          每项由 AI 结合简历上下文评估，按岗位权重汇总。下方「匹配依据」可查看理由和引用原文。
+        </p>
+        <p class="context" v-if="data.hardSkills">必备技能用于核实，技能分按加分技能计算。</p>
+        <p class="context" v-if="data.details.retrievalWarning">{{ data.details.retrievalWarning }}</p>
+      </div>
+      <div class="explanation" v-else-if="reasons.length">
         <h4><Info :size="16" />得分说明</h4>
         <p v-if="data.score === 0 && data.fieldTypes?.length" class="context">
           已确认字段为「{{ data.fieldTypes.join('、') }}」。无依据的项计 0 分。
@@ -121,7 +146,7 @@ async function send() {
       </p>
     </div>
     <div class="share-action" v-if="data.canSupplement && !historical">
-      <p>可校对本次投递的字段并另存新版本。提交后只更新此岗位的匹配资料。</p>
+      <p>可检查简历原文中遗漏的技能并校对字段。提交后只更新本次投递。</p>
       <RouterLink :to="{ path: '/resumes', query: { report: id } }" class="link with-icon"
         ><FilePenLine />补全资料并重新匹配</RouterLink
       >

@@ -85,10 +85,6 @@ class Matching {
     return -1;
   }
 
-  static String norm(String text) {
-    return text.replace(" ", "").toLowerCase(Locale.ROOT);
-  }
-
   static ObjectNode item(
       ArrayNode items, int dim, String name, double value, List<JsonNode> sources, String message) {
     var n =
@@ -104,7 +100,6 @@ class Matching {
     return n;
   }
 
-  static final double THRESHOLD = 0.60;
   static final Pattern PAY =
       Pattern.compile(
           "(?i)(?<![\\d.])(\\d+(?:\\.\\d+)?)\\s*([k千万元]?)\\s*(?:-|~|至|–|—|～)\\s*(\\d+(?:\\.\\d+)?)\\s*([k千万元]?)(?![\\d.])");
@@ -137,6 +132,13 @@ class Matching {
       var item = (ObjectNode) node;
       String judgment = str(item, "judgment");
       var event = latest.get(str(item, "id"));
+      // A new spelling rule must not bypass an existing human review.
+      if ("满足".equals(judgment)
+          && event != null
+          && str(item, "requirement").equals(event.get("requirement"))) {
+        judgment = "待核实";
+        item.put("value", 0).put("judgment", judgment);
+      }
       if ("待核实".equals(judgment)
           && event != null
           && str(item, "requirement").equals(event.get("requirement"))
@@ -155,28 +157,35 @@ class Matching {
   JsonNode calculate(long id, String trace) {
     var data =
         c.one(
-            "select m.*,v.profile,v.title,v.category,v.city,v.low,v.high,v.weights,r.fields from"
-                + " match_report m join job_version v on v.id=m.job_version join resume_version r"
-                + " on r.id=m.resume_version where m.id=?",
+            "select"
+                + " m.*,v.profile,v.original,v.title,v.category,v.city,v.low,v.high,v.weights,r.fields"
+                + " from match_report m join job_version v on v.id=m.job_version join"
+                + " resume_version r on r.id=m.resume_version where m.id=?",
             id);
     var fields = json(c.open(data.get("fields")));
     var p = json(val(data, "profile"));
     var w = json(val(data, "weights"));
     var details = obj();
     details.set("weights", w);
-    details.put("threshold", THRESHOLD);
+    details.put("scoring", AiScoring.VERSION);
+    details.put("skillRule", "v2");
     var items = details.putArray("items");
     if (p.path("skillsRequired").asBoolean()) {
       for (String skill : split(str(p, "skills"))) {
+        var matcher = new SkillMatcher(skill);
         var proof =
-            of(fields, "技能项目工作").stream().filter(f -> hasSkill(str(f, "text"), skill)).toList();
-        item(
-            items,
-            -1,
-            "必备技能 · " + skill,
-            proof.isEmpty() ? 0 : 1,
-            proof,
-            proof.isEmpty() ? "待核实" : "满足");
+            of(fields, "技能项目工作").stream()
+                .filter(f -> matcher.find(str(f, "text")).matched())
+                .toList();
+        var result =
+            item(
+                items,
+                -1,
+                "必备技能 · " + skill,
+                proof.isEmpty() ? 0 : 1,
+                proof,
+                proof.isEmpty() ? "待核实" : "满足");
+        if (!proof.isEmpty()) explainSkill(result, matcher, proof.getFirst());
       }
     }
     for (String kind : List.of("学历", "城市", "证书")) {
@@ -217,168 +226,21 @@ class Matching {
                 data.get("application_id"));
     String state = applyDecisions(items, decisions);
     if (!state.equals("SCORED")) return save(id, state, details, null);
-    int target = p.path("months").asInt();
-    var skills =
-        split(
-            (p.path("skillsRequired").asBoolean() ? "" : str(p, "skills")) + "，" + str(p, "bonus"));
-    var projects = split(str(p, "projects"));
-    var groups = List.of(skills, projects, target > 0 ? List.<String>of() : projects);
-    // Resolve literal matches first. A missing field or an exact hit needs no cloud comparison.
-    record Comparison(int dimension, String requirement, List<JsonNode> sources, JsonNode exact) {}
-    var comparisons = new ArrayList<Comparison>();
-    var texts = new LinkedHashSet<String>();
-    for (int dim = 0; dim < groups.size(); dim++) {
-      if (w.get(dim).asInt() == 0) continue;
-      var sources = of(fields, List.of("技能项目", "项目", "工作").get(dim));
-      for (String requirement : groups.get(dim)) {
-        JsonNode exact = null;
-        for (var f : sources) {
-          String text = str(f, "text");
-          if (dim == 0 ? hasSkill(text, requirement) : text.equals(requirement)) {
-            exact = f;
-            break;
-          }
-        }
-        comparisons.add(new Comparison(dim, requirement, sources, exact));
-        if (exact == null && !sources.isEmpty()) {
-          texts.add(requirement);
-          for (var f : sources) texts.add(str(f, "text"));
-        }
-      }
+    try {
+      AiScoring.addCriteria(items, p, w, data);
+      if (!models.ready("deepseek")) throw new Problem(503, "未配置 DeepSeek，请联系管理员配置后重新匹配");
+      var scores = AiScoring.evaluate(models, data, fields, details, trace);
+      details.set("scores", om.valueToTree(scores));
+      return save(id, state, details, score(w, scores));
+    } catch (Problem ex) {
+      details.put("warning", ex.getMessage());
+      return save(id, "ERROR", details, null);
     }
-    var vectors = new HashMap<String, double[]>();
-    boolean unavailable = false;
-    if (!texts.isEmpty()) {
-      var strings = List.copyOf(texts);
-      try {
-        var vs = models.vectors(strings, trace, true);
-        for (int i = 0; i < strings.size(); i++) vectors.put(strings.get(i), vs.get(i));
-      } catch (Problem e) {
-        unavailable = true;
-        details.put("warning", e.getMessage());
-      }
-    }
-    for (var pair : comparisons) {
-      var sources = pair.sources();
-      var requirement = pair.requirement();
-      int dim = pair.dimension();
-      JsonNode chosen = pair.exact();
-      double best = chosen == null ? 0 : 1;
-      if (chosen == null && !unavailable) {
-        for (var f : sources) {
-          double v = cosine(vectors.get(str(f, "text")), vectors.get(requirement));
-          if (v > best) {
-            best = v;
-            chosen = f;
-          }
-        }
-      }
-      boolean hit = chosen != null && best >= THRESHOLD;
-      item(
-              items,
-              dim,
-              requirement,
-              hit ? best : 0,
-              hit ? List.of(chosen) : List.of(),
-              hit
-                  ? (best >= .9999 ? "明确命中" : "语义相关")
-                  : sources.isEmpty() ? "简历中未提及" : unavailable ? "待计算" : "未找到足够依据")
-          .put("similarity", best);
-    }
-    if (target > 0 && w.get(2).asInt() > 0) {
-      var work = of(fields, "工作");
-      int m =
-          months(
-              work.stream().map(f -> str(f, "text")).toList(),
-              YearMonth.parse(val(data, "created_at").substring(0, 7)));
-      item(
-          items,
-          2,
-          "相关经验 " + target + " 个月",
-          Math.min(1, (double) m / target),
-          work,
-          m > 0 ? "可核实 " + m + " 个月" : "未找到明确起止月份");
-    }
-    if (w.get(3).asInt() > 0)
-      for (String kind : List.of("岗位", "薪资")) {
-        var sources = of(fields, kind);
-        boolean isRole = kind.equals("岗位");
-        String category = val(data, "category");
-        boolean ok =
-            sources.stream()
-                .anyMatch(
-                    f ->
-                        isRole
-                            ? norm(str(f, "text")).contains(norm(category))
-                                || norm(str(f, "text")).contains(norm(val(data, "title")))
-                            : salary(str(f, "text"), num(data, "low"), num(data, "high")));
-        item(
-                items,
-                3,
-                isRole ? category : data.get("low") + "–" + data.get("high") + " 元/月",
-                ok ? 1 : 0,
-                sources,
-                ok ? "符合意向" : sources.isEmpty() ? "简历中未提及" : "未确认一致")
-            .put("intentKind", kind);
-      }
-    double[] scores = new double[4];
-    int[] cnt = new int[4];
-    for (var it : items) {
-      int d = it.path("dimension").asInt();
-      if (d >= 0) {
-        cnt[d]++;
-        scores[d] += it.path("value").asDouble();
-      }
-    }
-    for (int i = 0; i < 4; i++) if (cnt[i] > 0) scores[i] /= cnt[i];
-    details.set("scores", om.valueToTree(scores));
-    if (unavailable) return save(id, "ERROR", details, null);
-    var total = score(w, scores);
-    details.put("summary", "匹配度 " + total + " 分。请逐项核对岗位要求和原文，未提及的经历可在面试中确认。");
-    if (models.ready("deepseek")) {
-      try {
-        var result =
-            models.chat(
-                "匹配说明",
-                "从提供的条目挑选重点，输出 JSON 示例"
-                    + " {\"highlights\":[{\"id\":\"J1\",\"evidence\":[1]}]}。引用必须与输入一致。",
-                items.toString(),
-                trace);
-        var lines = new LinkedHashSet<String>();
-        var highlights = new LinkedHashSet<String>();
-        for (JsonNode h : result.path("highlights"))
-          for (var it : items)
-            if (str(it, "id").equals(str(h, "id"))
-                && it.path("evidence").toString().equals(h.path("evidence").toString())
-                && lines.size() < 4) {
-              highlights.add(str(it, "id"));
-              lines.add(
-                  str(it, "requirement")
-                      + "："
-                      + str(it, "judgment")
-                      + "（"
-                      + str(it, "id")
-                      + "，"
-                      + (it.has("verificationId")
-                          ? "核实记录 #" + it.path("verificationId").asLong()
-                          : it.path("evidence").isEmpty() ? "未提及" : "依据 " + it.path("evidence"))
-                      + "）");
-            }
-        if (!lines.isEmpty()) {
-          details.put("summary", String.join("。", lines));
-          details.set("highlightIds", om.valueToTree(highlights));
-        }
-      } catch (Problem ignored) {
-        details.put("fallback", true);
-      }
-    }
-    return save(id, state, details, total);
   }
 
-  static boolean hasSkill(String text, String skill) {
-    return Pattern.compile("(?iu)(?<![a-z0-9])" + Pattern.quote(skill) + "(?![a-z0-9])")
-        .matcher(text)
-        .find();
+  static void explainSkill(ObjectNode item, SkillMatcher matcher, JsonNode field) {
+    var match = matcher.find(str(field, "text"));
+    item.put("matchedTerm", mask(match.text())).put("matchedField", str(field, "kind"));
   }
 
   JsonNode save(long id, String state, JsonNode details, BigDecimal total) {
