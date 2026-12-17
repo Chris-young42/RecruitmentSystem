@@ -71,7 +71,9 @@ class Jobs {
             size,
             PUBLIC_FIELDS,
             PUBLIC_FROM
-                + " and (v.title like ? or co.name like ? or v.category like ?) and v.city like ?"
+                + " and (v.title like ? or co.name like ? or v.category like ?"
+                + " or v.profile->>'$.skills' like ? or v.profile->>'$.bonus' like ?)"
+                + " and v.city like ?"
                 + " and v.high>=?",
             "pay".equals(sort) ? "v.high desc,j.id desc" : "j.id desc",
             null,
@@ -79,10 +81,12 @@ class Jobs {
             keyword,
             keyword,
             keyword,
+            keyword,
+            keyword,
             "%" + city + "%",
             salary);
     result.items().forEach(Jobs::parse);
-    if (page != null && result.page() == 1 && q.isBlank() && city.isBlank() && salary == 0) {
+    if (page != null) {
       result
           .extra()
           .put(
@@ -105,6 +109,11 @@ class Jobs {
   @GetMapping("/jobs/{id}")
   Object detail(@PathVariable long id) {
     var job = parse(c.one(PUBLIC + " and j.id=?", id));
+    if (is("CANDIDATE")) {
+      var application =
+          c.find("select id,status from application where job_id=? and candidate_id=?", id, uid());
+      if (application != null) job.put("application", application);
+    }
     c.db.update(
         "insert into job_view(job_id,version_id,visitor) values(?,?,?)",
         id,
@@ -168,7 +177,9 @@ class Jobs {
             c,
             page,
             size,
-            "select j.id,j.status,j.draft,j.note,j.current_version,v.id"
+            "select j.id,j.status,j.draft,j.note,j.current_version,(select count(*) from"
+                + " application a where a.job_id=j.id and a.job_version=j.current_version)"
+                + " applicationCount,v.id"
                 + " versionId,v.title,v.category,v.city,v.low,v.high,v.original,v.profile,v.weights,v.state,v.version_no",
             "from job j join job_version v on v.id=coalesce(j.draft,j.current_version) join"
                 + " job_member jm on jm.job_id=j.id where j.company_id=? and jm.user_id=?",

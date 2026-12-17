@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { fieldError, useEditGuard, missingFields } from './ux';
 import Pager from './Pager.vue';
 import { usePages } from './pages';
 import { ref, onMounted, nextTick, computed, defineAsyncComponent } from 'vue';
 import {
+  LoaderCircle,
   FileText,
   Plus,
   Trash2,
@@ -73,13 +75,44 @@ function view(source: File | number, title: string, reset = true) {
   preview.value = { source, title };
 }
 const missing = computed(() =>
-  kinds.filter((k) => !editing.value?.fields.some((f: Row) => f.kind === k && f.text)),
+  kinds.filter((k) => !editing.value?.fields.some((f: Row) => f.kind === k && f.text.trim())),
 );
+const baseline = ref('');
+const dirty = computed(
+  () => !!editing.value && JSON.stringify(editing.value.fields) !== baseline.value,
+);
+const mayLeave = useEditGuard(dirty);
+const goBack = computed(() => {
+  const url = route.query.back;
+  return typeof url === 'string' && /^\/jobs\/\d+(\?[^#]*)?$/.test(url) ? url : '';
+});
+const drag = ref(false),
+  extracting = ref(false);
+const errors = computed(
+  () =>
+    (editing.value?.fields.map((f: Row) => fieldError(f, editing.value!.original)) as string[]) ||
+    [],
+);
+const remaining = computed(() => missingFields(kinds.filter((k) => !missing.value.includes(k))));
+const firstInvalid = computed(() => errors.value.findIndex(Boolean));
+function jumpField(index: number) {
+  const input = document.querySelectorAll<HTMLTextAreaElement>('.field-list textarea')[index];
+  input?.focus({ preventScroll: true });
+  input?.scrollIntoView({ block: 'center' });
+}
+function selectField(kind: string) {
+  const index = editing.value?.fields.findIndex((f: Row) => f.kind === kind);
+  if (index >= 0) jumpField(index);
+  else add(0, '', kind);
+}
 async function load(number = result.page, size = result.size) {
   await fetchPage('/resumes', { state: filter.value === '全部' ? '' : filter.value }, number, size);
 }
 onMounted(async () => {
   await load();
+  if (route.query.edit && !route.query.report && /^\d+$/.test(String(route.query.edit))) {
+    await edit(Number(route.query.edit));
+  }
   if (route.query.report) {
     const r = await api('/matches/' + Number(route.query.report));
     if (!r.canSupplement) {
@@ -95,10 +128,14 @@ onMounted(async () => {
 function back() {
   if (target.value)
     router.replace({ path: '/applications', query: { show: target.value.application_id } });
-  else editing.value = undefined;
+  else if (goBack.value) router.replace(goBack.value);
+  else if (mayLeave()) editing.value = undefined;
 }
 async function edit(id: number) {
-  editing.value = await api('/resume-versions/' + id);
+  const data = await api('/resume-versions/' + id);
+  baseline.value = JSON.stringify(data.fields);
+  editing.value = data;
+  window.scrollTo({ top: 0 });
   selected.value = undefined;
   page.value = 1;
   sourceMode.value = isPdf.value ? 'pdf' : 'text';
@@ -107,7 +144,7 @@ async function edit(id: number) {
 async function upload() {
   const form = new FormData();
   form.append('title', title.value);
-  form.append('text', text.value);
+  form.append('text', file.value ? '' : text.value);
   if (file.value) form.append('file', file.value);
   busy.value = true;
   try {
@@ -122,25 +159,39 @@ async function upload() {
   }
 }
 async function extract() {
-  if (!editing.value) return;
+  if (!editing.value || busy.value) return;
   const v = editing.value;
+  extracting.value = true;
   busy.value = true;
   try {
     const fields = await poll(await post('/resume-versions/' + v.id + '/extract'));
+    const before = v.fields.length;
     for (const f of fields)
-      if (!v.fields.some((old: Row) => old.kind === f.kind && old.text === f.text)) v.fields.push(f);
+      if (
+        v.fields.length < 80 &&
+        !v.fields.some((old: Row) => old.kind === f.kind && old.text === f.text)
+      )
+        v.fields.push(f);
     notify(
-      fields.length
-        ? '已导入可定位的字段，请逐项校对并删除重复片段'
-        : '未找到可唯一定位的字段，请从提取文本中引用或手动补充',
+      v.fields.length > before
+        ? '已新增 ' + (v.fields.length - before) + ' 条原文引用，请校对内容与分类'
+        : fields.length
+          ? '没有可新增的字段，请核对已导入内容和条数'
+          : '未找到可唯一定位的字段，请从提取文本中引用或手动补充',
       !fields.length,
     );
   } finally {
-    busy.value = false;
+    busy.value = extracting.value = false;
   }
 }
 async function confirm() {
-  if (!editing.value) return;
+  if (!editing.value || busy.value) return;
+  if (firstInvalid.value >= 0) {
+    sharing.value = false;
+    await nextTick();
+    jumpField(firstInvalid.value);
+    return;
+  }
   busy.value = true;
   try {
     if (target.value) {
@@ -149,12 +200,19 @@ async function confirm() {
         reportId: target.value.id,
         fields: editing.value.fields,
       });
+      baseline.value = JSON.stringify(editing.value.fields);
       sharing.value = false;
       notify('已提交新版本，正在重新匹配');
       await router.replace({ path: '/applications', query: { show: id } });
       return;
     }
     await post('/resume-versions/' + editing.value.id + '/confirm', editing.value.fields);
+    baseline.value = JSON.stringify(editing.value.fields);
+    if (goBack.value) {
+      notify('简历已保存，已返回岗位');
+      await router.replace(goBack.value);
+      return;
+    }
     editing.value = undefined;
     await selectTab('全部');
     notify('已保存，可用于投递');
@@ -174,6 +232,10 @@ function choose(e: Event) {
   const input = e.target as HTMLInputElement;
   const picked = input.files?.[0];
   input.value = '';
+  pick(picked);
+}
+function pick(picked?: File) {
+  drag.value = false;
   if (!picked) return;
   if (picked.size > 8 * 1024 * 1024 || !/\.(pdf|docx?)$/i.test(picked.name)) {
     notify('请选择不超过 8 MB 的 PDF 或 Word 文件', true);
@@ -184,6 +246,10 @@ function choose(e: Event) {
   if (!title.value) title.value = picked.name.slice(0, 120);
 }
 function add(block = 0, content = '', kind = '技能') {
+  if (editing.value?.fields.length >= 80) {
+    notify('每个版本最多保存 80 条，请先合并重复片段', true);
+    return;
+  }
   editing.value?.fields.push({ kind, text: content, block });
   mobile.value = 'fields';
   nextTick(() =>
@@ -247,7 +313,12 @@ function useQuote() {
       <div v-else-if="loading && !result.items.length" role="status">正在加载简历…</div>
       <template v-else>
         <div class="tab-row">
-          <button v-for="tab in tabs" :key="tab" :aria-pressed="filter === tab" @click="selectTab(tab)">
+          <button
+            v-for="tab in tabs"
+            :key="tab"
+            :aria-pressed="filter === tab"
+            @click="selectTab(tab)"
+          >
             {{ tab }} <span>{{ result.counts[tab === '全部' ? '' : tab] || 0 }}</span>
           </button>
         </div>
@@ -280,7 +351,10 @@ function useQuote() {
             >
               <Eye />预览 PDF
             </button>
-            <a v-if="r.hasFile" :href="'/api/v1/resumes/' + r.resumeId + '/file'" class="link with-icon"
+            <a
+              v-if="r.hasFile"
+              :href="'/api/v1/resumes/' + r.resumeId + '/file'"
+              class="link with-icon"
               ><Download />下载原件</a
             >
             <Button :variant="r.confirmed ? 'secondary' : 'default'" @click="edit(r.id)"
@@ -293,7 +367,7 @@ function useQuote() {
     </template>
     <template v-else>
       <button class="link with-icon self-start" :disabled="busy" @click="back">
-        <ArrowLeft />{{ target ? '返回投递进度' : '返回我的简历' }}
+        <ArrowLeft />{{ target ? '返回投递进度' : goBack ? '返回岗位' : '返回我的简历' }}
       </button>
       <div class="row flex-wrap">
         <h1>{{ editing.title }}</h1>
@@ -305,7 +379,11 @@ function useQuote() {
           >
             <Eye />预览 PDF
           </button>
-          <Button variant="secondary" @click="extract" :disabled="busy"><Sparkles />AI 提取</Button>
+          <Button variant="secondary" @click="extract" :disabled="busy"
+            ><LoaderCircle v-if="extracting" class="animate-spin" /><Sparkles v-else />{{
+              extracting ? '正在提取…' : 'AI 提取'
+            }}</Button
+          >
         </div>
       </div>
       <div v-if="target" class="supplement-note">
@@ -328,7 +406,9 @@ function useQuote() {
       </details>
       <div class="seg md:hidden!">
         <button @click="mobile = 'source'" :class="{ active: mobile === 'source' }">简历原文</button
-        ><button @click="mobile = 'fields'" :class="{ active: mobile === 'fields' }">校对字段</button>
+        ><button @click="mobile = 'fields'" :class="{ active: mobile === 'fields' }">
+          校对字段
+        </button>
       </div>
       <div class="grid md:grid-cols-[1.2fr_1fr] gap-6">
         <div class="panel doc" :class="{ 'max-md:hidden': mobile !== 'source' }">
@@ -382,11 +462,35 @@ function useQuote() {
         <div class="panel stack" :class="{ 'max-md:hidden': mobile !== 'fields' }">
           <div class="row">
             <h2>校对字段</h2>
-            <span class="status">已填 {{ kinds.length - missing.length }} / {{ kinds.length }} 类</span>
+            <span class="status"
+              >已填 {{ kinds.length - missing.length }} / {{ kinds.length }} 类</span
+            >
+          </div>
+          <div class="field-map">
+            <div class="field-shortcuts" role="group" aria-label="按分类定位或补充">
+              <button
+                type="button"
+                v-for="k in kinds"
+                :key="k"
+                :class="{ filled: !missing.includes(k) }"
+                :title="(missing.includes(k) ? '补充' : '定位') + k + '字段'"
+                @click="selectField(k)"
+              >
+                <Plus v-if="missing.includes(k)" :size="14" /><CheckCircle2 v-else :size="14" />{{
+                  k
+                }}
+              </button>
+            </div>
+            <p>
+              {{
+                remaining.length
+                  ? '建议核对' + remaining.join('、') + '。只填写真实信息，缺少依据的项目不扣分。'
+                  : '已填写五类匹配信息，请核对原文与日期。'
+              }}
+            </p>
           </div>
           <p class="muted">
-            启用云端服务后，AI 提取会向 DeepSeek 发送脱敏文本。匹配时，DeepSeek
-            读取已确认的脱敏字段进行评分，百炼辅助检索。请先移除与招聘无关的个人信息。
+            AI 提取会向 DeepSeek 发送脱敏原文。匹配时只使用已确认的脱敏字段，百炼辅助检索。
           </p>
           <details>
             <summary>如何填写工作经历与薪资？</summary>
@@ -396,12 +500,12 @@ function useQuote() {
             </p>
           </details>
           <div v-if="editing.fields.length" class="field-list stack">
-            <div v-for="(f, i) in editing.fields" :key="i" class="box stack">
+            <div v-for="(f, i) in editing.fields as Row[]" :key="i" class="box stack">
               <div class="flex gap-2">
-                <select v-model="f.kind">
+                <select v-model="f.kind" :aria-label="'第 ' + (i + 1) + ' 条分类'">
                   <option v-for="k in kinds" :key="k">{{ k }}</option>
                 </select>
-                <select v-model="f.block">
+                <select v-model="f.block" :aria-label="'第 ' + (i + 1) + ' 条来源'">
                   <option :value="0">本人补充</option>
                   <option v-for="n in editing.original.length" :key="n" :value="n">
                     第 {{ n }} {{ isPdf ? '页' : '块' }}
@@ -414,34 +518,25 @@ function useQuote() {
               <small v-if="tips[f.kind]">{{ tips[f.kind] }}</small>
               <textarea
                 v-model="f.text"
+                :aria-label="f.kind + '内容 ' + (i + 1)"
+                :aria-invalid="!!errors[i]"
                 maxlength="1000"
                 placeholder="填写内容"
                 :rows="f.text.length > 130 ? 6 : 3"
               />
+              <p v-if="errors[i]" class="danger">{{ errors[i] }}</p>
               <p v-if="f.kind === '技能' && f.text.length > 160" class="field-warning">
-                技能片段较长。请把项目职责、工作日期和求职意向分别归类，避免整段内容只参与技能比较。
+                技能片段较长。请把项目职责、工作日期和求职意向分别归类，方便核对原文。
               </p>
               <button class="link" v-if="f.block" @click="locate(f)">定位原文</button>
             </div>
           </div>
-          <div v-if="missing.length">
-            <p class="muted mb-2">尚未填写，点击补充</p>
-            <div class="actions">
-              <button class="chip with-icon" v-for="k in missing" :key="k" @click="add(0, '', k)">
-                <Plus />{{ k }}
-              </button>
-            </div>
-          </div>
           <Button variant="outline" @click="add()"><Plus />补充字段</Button>
-          <div class="sticky bottom-2 bg-white py-2">
-            <p
-              v-if="missing.some((k) => ['技能', '工作', '项目', '岗位', '薪资'].includes(k))"
-              class="field-warning mb-3"
-            >
-              缺少{{
-                missing.filter((k) => ['技能', '工作', '项目', '岗位', '薪资'].includes(k)).join('、')
-              }}字段，对应评分项可能为 0。仅补充真实信息。
-            </p>
+          <div class="edit-footer">
+            <button class="danger" v-if="firstInvalid >= 0" @click="jumpField(firstInvalid)">
+              第 {{ firstInvalid + 1 }} 条需要修改 · 点击定位
+            </button>
+            <small v-else-if="dirty">有未保存的修改 · 共 {{ editing.fields.length }} 条</small>
             <Button
               class="w-full"
               :disabled="busy || !editing.fields.length"
@@ -502,11 +597,16 @@ function useQuote() {
       v-if="uploading"
       title="新建简历"
       subtitle="仅上传自己的简历，解析后可逐项校对。"
-      @close="uploading = false"
+      @close="!busy && (uploading = false)"
     >
       <form class="stack" @submit.prevent="upload">
-        <label class="upload"
-          ><UploadCloud />{{ file ? '重新选择文件' : '选择 PDF、DOC 或 DOCX，最大 8 MB'
+        <label
+          class="upload"
+          :class="{ drag }"
+          @dragover.prevent="drag = true"
+          @dragleave.prevent="drag = false"
+          @drop.prevent="pick($event.dataTransfer?.files[0])"
+          ><UploadCloud />{{ file ? '重新选择文件' : '点击或拖入 PDF、DOC 或 DOCX，最大 8 MB'
           }}<input class="sr-only!" type="file" accept=".pdf,.doc,.docx" @change="choose"
         /></label>
         <div v-if="file" class="box actions">
@@ -519,12 +619,23 @@ function useQuote() {
           >
             <Eye />预览 PDF
           </button>
-          <button type="button" @click="file = undefined" aria-label="移除文件">
+          <button
+            type="button"
+            @click="
+              title = title === file?.name ? '' : title;
+              file = undefined;
+            "
+            aria-label="移除文件"
+          >
             <X :size="16" />
           </button>
         </div>
         <label
-          >简历名称<input required maxlength="120" v-model="title" placeholder="例如：后端开发 · 校招"
+          >简历名称<input
+            required
+            maxlength="120"
+            v-model="title"
+            placeholder="例如：后端开发 · 校招"
         /></label>
         <label v-if="!file"
           >或粘贴简历内容<textarea

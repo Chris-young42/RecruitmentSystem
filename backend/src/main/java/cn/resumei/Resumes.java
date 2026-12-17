@@ -143,7 +143,10 @@ class Resumes {
     String scope = "from resume r join resume_version v on r.id=v.resume_id where r.owner=?";
     if (options)
       return c.db.queryForList(
-          "select v.id,r.title,v.version_no " + scope + " and v.confirmed=true order by v.id desc",
+          "select v.id,r.title,v.version_no,(select group_concat(distinct e.field_name order by"
+              + " e.field_name) from evidence e where e.version_id=v.id) fieldKinds "
+              + scope
+              + " and v.confirmed=true order by v.id desc",
           uid());
     return Pages.read(
             c,

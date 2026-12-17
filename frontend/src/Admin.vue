@@ -6,6 +6,7 @@ import { useRoute } from 'vue-router';
 import { api, post, notify, time, type Row } from './api';
 import { Button } from '@/components/ui/button';
 import { RefreshCw, ShieldCheck } from 'lucide-vue-next';
+import JobProfile from './JobProfile.vue';
 import Models from './Models.vue';
 import Weights from './Weights.vue';
 const Metrics = defineAsyncComponent(() => import('./Metrics.vue'));
@@ -29,6 +30,7 @@ const weights = ref<number[]>([]),
   type = ref('model-calls'),
   query = ref(''),
   ready = ref(false);
+const saving = ref('');
 const notes = ref<Record<string, string>>({});
 let searchTimer = 0;
 async function load(page = result.page, size = result.size) {
@@ -58,13 +60,30 @@ function changeType() {
 }
 async function review(r: Row, approve: boolean) {
   const key = r.kind + r.id;
-  await post('/admin/reviews', { id: r.id, kind: r.kind, note: notes.value[key] || '', approve });
-  delete notes.value[key];
-  await load();
-  notify('审核结果已保存');
+  if (saving.value) return;
+  if (!approve && !notes.value[key]?.trim()) {
+    notify('请填写退回意见', true);
+    document.getElementById('note-' + key)?.focus();
+    return;
+  }
+  saving.value = key;
+  try {
+    await post('/admin/reviews', { id: r.id, kind: r.kind, note: notes.value[key] || '', approve });
+    delete notes.value[key];
+    await load();
+    notify('审核结果已保存');
+  } finally {
+    saving.value = '';
+  }
 }
 async function policy() {
-  await post('/admin/rule-versions', weights.value);
+  if (saving.value) return;
+  saving.value = 'rules';
+  try {
+    await post('/admin/rule-versions', weights.value);
+  } finally {
+    saving.value = '';
+  }
   notify('已更新新岗位默认权重');
 }
 async function resolve(r: Row) {
@@ -83,9 +102,15 @@ async function resolve(r: Row) {
     <p class="muted subtitle">{{ subtitles[tab] }}</p>
     <Models v-if="tab === 'models'" />
     <Metrics v-else-if="tab === 'metrics'" />
-    <form class="panel stack" v-else-if="tab === 'rules' && weights.length" @submit.prevent="policy">
+    <form
+      class="panel stack"
+      v-else-if="tab === 'rules' && weights.length"
+      @submit.prevent="policy"
+    >
       <p>只对新建岗位生效，已发布岗位和历史报告保留原权重。</p>
-      <Weights v-model="weights" /><Button class="self-start" type="submit">保存新版本</Button>
+      <Weights v-model="weights" /><Button class="self-start" :disabled="!!saving" type="submit">{{
+        saving ? '正在保存…' : '保存新版本'
+      }}</Button>
     </form>
     <template v-else-if="tab === 'reviews'">
       <div v-if="!result.items.length && ready && !failed" class="empty">
@@ -93,34 +118,28 @@ async function resolve(r: Row) {
         <h3>审核队列已清空</h3>
         <p>暂无待审企业和岗位</p>
       </div>
-      <article class="panel stack" v-for="r in result.items" :key="r.kind + r.id">
+      <article class="panel stack review-card" v-for="r in result.items" :key="r.kind + r.id">
         <h3>
           {{ r.kind === 'company' ? '企业 · ' + r.name : '岗位 · ' + r.title + ' · ' + r.company }}
         </h3>
         <p class="pre">{{ r.description || r.original }}</p>
         <template v-if="r.profile"
           ><p>{{ r.city }} · {{ r.low }}–{{ r.high }} 元/月 · {{ r.category }}</p>
-          <p>
-            画像 ·
-            {{
-              [
-                r.profile.skills,
-                r.profile.bonus,
-                r.profile.projects,
-                r.profile.degree,
-                r.profile.certificate,
-                r.profile.months + '个月',
-              ]
-                .filter(Boolean)
-                .join(' / ')
-            }}
-          </p>
-          <p>四维权重 · {{ r.weights.join(' / ') }}</p></template
-        >
-        <input v-model="notes[r.kind + r.id]" placeholder="审核意见，退回时必填" maxlength="500" />
+          <JobProfile class="box" :profile="r.profile" :weights="r.weights"
+        /></template>
+        <input
+          :id="'note-' + r.kind + r.id"
+          aria-label="审核意见"
+          v-model="notes[r.kind + r.id]"
+          placeholder="审核意见，退回时必填"
+          maxlength="500"
+        />
         <div class="actions">
-          <Button @click="review(r, true)">审核通过</Button
-          ><Button variant="secondary" @click="review(r, false)">退回修改</Button>
+          <Button :disabled="!!saving" @click="review(r, true)">{{
+            saving === r.kind + r.id ? '正在保存…' : '审核通过'
+          }}</Button><Button variant="secondary" :disabled="!!saving" @click="review(r, false)"
+            >退回修改</Button
+          >
         </div>
       </article></template
     >
@@ -139,8 +158,20 @@ async function resolve(r: Row) {
           @keydown.enter.prevent="load(1)"
         />
       </div>
-      <section class="panel">
-        <p class="muted" v-if="!result.items.length && ready && !failed">暂无记录</p>
+      <section class="panel logs" :aria-busy="loading">
+        <p class="muted" v-if="!result.items.length && ready && !failed">
+          {{ query ? '没有符合条件的记录' : '暂无记录' }}
+          <button
+            v-if="query"
+            class="link"
+            @click="
+              query = '';
+              load(1);
+            "
+          >
+            清空搜索
+          </button>
+        </p>
         <div v-for="r in result.items" :key="r.id" class="line">
           <div class="row flex-wrap">
             <b
@@ -148,9 +179,12 @@ async function resolve(r: Row) {
               {{ r.target || r.model || r.reason }}</b
             ><small>{{ time(r.created_at) }}</small>
           </div>
-          <p v-if="r.status" :class="r.status === 'OK' ? 'success' : 'danger'">
-            {{ r.status }} · {{ r.elapsed_ms }} ms · {{ r.tokens }} tokens
-          </p>
+          <div v-if="r.status" class="actions log-data">
+            <span :class="r.status === 'OK' ? 'status ok' : 'danger'">{{
+              r.status === 'OK' ? '请求成功' : r.status
+            }}</span>
+            <small>{{ r.elapsed_ms }} ms</small><small>{{ r.tokens }} tokens</small>
+          </div>
           <p class="muted" v-if="r.trace">
             追踪号 {{ r.trace }} {{ r.actor ? ' · 操作人 #' + r.actor : '' }}
           </p>
@@ -164,7 +198,9 @@ async function resolve(r: Row) {
       </section>
     </template>
     <template v-if="tab === 'logs' || tab === 'reviews'">
-      <p v-if="failed" class="danger">加载失败 <button class="link" @click="load()">重试</button></p>
+      <p v-if="failed" class="danger">
+        加载失败 <button class="link" @click="load()">重试</button>
+      </p>
       <p v-else-if="loading && !ready" role="status">正在加载记录…</p>
       <Pager :label="titles[tab]" :data="result" :busy="loading" @change="load" />
     </template>

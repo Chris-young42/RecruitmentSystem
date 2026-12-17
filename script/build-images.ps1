@@ -2,7 +2,7 @@
 .SYNOPSIS
 Build the two application images. Optionally save both to a Docker archive.
 .EXAMPLE
-./script/build-images.ps1 -Tag 1.2.2 -Archive ./resumei-1.2.2.tar
+./script/build-images.ps1 -Tag 1.2.4 -Archive ./resumei-1.2.4.tar
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(

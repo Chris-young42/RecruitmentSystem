@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useMediaQuery } from '@vueuse/core';
+import Timeline from './Timeline.vue';
 import Pager from './Pager.vue';
 import { pageUrl, type PageResult } from './pages';
 import { ref, onMounted, computed, onUnmounted } from 'vue';
@@ -24,9 +26,23 @@ const result = ref<PageResult>({ items: [], total: 0, page: 1, size: 10, counts:
   events = ref<Row[]>([]),
   active = ref<Row>(),
   change = ref<Row>(),
-  job = ref(0),
+  job = ref(
+    employer && /^\d{1,15}$/.test(String(route.query.version)) ? Number(route.query.version) : 0,
+  ),
   state = ref(''),
   waiting = ref(false);
+const compact = useMediaQuery('(max-width: 979px)');
+const saving = ref(false);
+function scrollToTop() {
+  const pane = document.querySelector<HTMLElement>('.detail');
+  pane?.scrollTo({ top: 0 });
+  pane?.querySelector<HTMLElement>('.actions button')?.focus({ preventScroll: true });
+}
+const matchFilters = computed(() =>
+  ['', 'SCORED', 'PARTIAL', 'LEGACY', 'VERIFY', 'CONFLICT', 'ERROR', 'WAITING'].filter(
+    (s) => !s || s === state.value || result.value.counts[s],
+  ),
+);
 const next: Record<string, string> = {
   APPLIED: 'SCREENED',
   SCREENED: 'SCHEDULED',
@@ -46,7 +62,12 @@ const priority = computed(() => {
 let timer = 0,
   seq = 0,
   stopped = false;
-async function load(background = false, page = result.value.page, size = result.value.size, focus = 0) {
+async function load(
+  background = false,
+  page = result.value.page,
+  size = result.value.size,
+  focus = 0,
+) {
   window.clearTimeout(timer);
   const requestId = ++seq;
   if (!background) turning.value = true;
@@ -59,7 +80,17 @@ async function load(background = false, page = result.value.page, size = result.
       size,
     );
     const list = await api<PageResult>(path, 'get', undefined, background);
-    if (requestId !== seq || stopped || (background && (editingReview.value || change.value))) return;
+    if (requestId !== seq || stopped || (background && (editingReview.value || change.value)))
+      return;
+    if (
+      employer &&
+      job.value &&
+      list.extra.jobs?.length &&
+      !list.extra.jobs.some((j: Row) => j.job_version === job.value)
+    ) {
+      job.value = 0;
+      return load(background, 1, size);
+    }
     result.value = list;
     store.reviewCount = todo.value;
     job.value = list.extra.jobVersion;
@@ -110,6 +141,7 @@ onUnmounted(() => {
   window.clearTimeout(timer);
 });
 async function open(a: Row) {
+  if (active.value?.id !== a.id) document.querySelector('.workspace > .detail')?.scrollTo(0, 0);
   active.value = a;
   editingReview.value = false;
   events.value = [];
@@ -129,12 +161,18 @@ function step(status: string) {
   change.value = { status, revision: active.value!.revision, note: '' };
 }
 async function save() {
-  const a = active.value!;
-  await post('/applications/' + a.id + '/transitions', change.value);
-  change.value = undefined;
-  await load();
-  if (active.value) await open(active.value);
-  notify('已记录处理结果');
+  if (saving.value || !change.value) return;
+  saving.value = true;
+  try {
+    const a = active.value!;
+    await post('/applications/' + a.id + '/transitions', change.value);
+    change.value = undefined;
+    await load();
+    if (active.value) await open(active.value);
+    notify('已记录处理结果');
+  } finally {
+    saving.value = false;
+  }
 }
 async function retry() {
   waiting.value = true;
@@ -155,7 +193,7 @@ async function retry() {
 }
 function move(i: number) {
   const r = result.value.items[i];
-  if (r) {
+  if (r && employer && !compact.value) {
     (document.querySelector('[data-app="' + r.id + '"]') as HTMLElement)?.focus();
     open(r);
   }
@@ -165,7 +203,9 @@ function move(i: number) {
   <section class="page wrap stack">
     <div class="row">
       <h1>{{ employer ? '候选人' : '投递进度' }}</h1>
-      <button class="link with-icon" @click="load()"><RefreshCw />刷新</button>
+      <button class="link with-icon" :disabled="turning" @click="load()">
+        <RefreshCw :class="{ 'animate-spin': turning }" />刷新
+      </button>
     </div>
     <p class="muted subtitle">
       {{
@@ -207,21 +247,23 @@ function move(i: number) {
         :counts="result.counts"
         :states="['APPLIED', 'SCREENED', 'SCHEDULED', 'PASSED', 'HIRED', 'REJECTED', 'WITHDRAWN']"
       />
-      <aside v-if="employer" class="stack panel">
-        <h3>岗位版本</h3>
-        <select v-model="job" @change="selectState('')">
-          <option v-for="j in jobs" :key="j.job_version" :value="j.job_version">
-            {{ j.title }} · V{{ j.version_no }}
-          </option>
-        </select>
-        <div class="flex flex-wrap gap-2">
+      <aside v-if="employer" class="candidate-tools panel">
+        <label
+          >岗位版本
+          <select v-model="job" @change="selectState('')">
+            <option v-for="j in jobs" :key="j.job_version" :value="j.job_version">
+              {{ j.title }} · V{{ j.version_no }}
+            </option>
+          </select></label
+        >
+        <div class="tab-row" role="group" aria-label="按匹配结果筛选">
           <button
-            v-for="s in ['', 'SCORED', 'CONFLICT', 'VERIFY', 'ERROR', 'WAITING']"
+            v-for="s in matchFilters"
+            :aria-pressed="state === s"
             :key="s"
-            :class="['chip', { selected: state === s }]"
             @click="selectState(s)"
           >
-            {{ labels[s] || '全部' }} {{ result.counts[s] || 0 }}
+            {{ labels[s] || '全部' }} <span>{{ result.counts[s] || 0 }}</span>
           </button>
         </div>
       </aside>
@@ -234,6 +276,7 @@ function move(i: number) {
           v-for="(a, i) in result.items"
           :key="a.id"
           :data-app="a.id"
+          :aria-pressed="active?.id === a.id"
           class="line text-left"
           :class="{ selected: active?.id === a.id }"
           @click="open(a)"
@@ -259,13 +302,15 @@ function move(i: number) {
                 >{{ employer ? '已补充待复核' : '已提交待核实' }} · {{ a.replyCount }}</span
               >
             </p>
-            <p class="muted mt-2">{{ !employer ? a.company + ' · ' : '' }}{{ time(a.created_at) }}</p>
+            <p class="muted mt-2">
+              {{ !employer ? a.company + ' · ' : '' }}{{ time(a.created_at) }}
+            </p>
             <p v-if="a.scheduled && a.status === 'SCHEDULED'" class="with-icon link mt-2">
               <CalendarDays />{{ a.scheduled.replace('T', ' ') }} · {{ a.mode }}
             </p>
           </div>
-          <b class="link">{{
-            a.score != null ? a.score + ' 分' : labels[a.matchStatus]
+          <b class="match-badge" :data-state="a.matchStatus">{{
+            a.score > 0 ? a.score + ' 分' : labels[a.matchStatus]
           }}</b><ChevronRight class="chev" :size="17" />
         </button>
         <Pager
@@ -276,17 +321,20 @@ function move(i: number) {
         />
       </div>
       <component
-        :is="employer ? 'div' : Modal"
+        :is="employer && !compact ? 'div' : Modal"
         v-if="active"
-        :class="employer ? 'panel stack detail' : undefined"
-        :title="active.title"
+        :class="employer && !compact ? 'panel stack detail' : undefined"
+        :detail="(employer && compact) || undefined"
+        :title="employer ? (compact ? '候选人 #' + active.id : undefined) : active.title"
         wide
         @close="active = undefined"
       >
-        <div class="row">
-          <h3>{{ employer ? '候选人 #' + active.id : active.company }}</h3>
+        <div class="row candidate-title" v-if="employer && !compact">
+          <h3>候选人 #{{ active.id }}</h3>
           <button class="link" @click="active = undefined">关闭</button>
         </div>
+        <p v-if="!employer" class="muted">{{ active.company }}</p>
+        <Timeline :status="active.status" :events="events" />
         <p v-if="active.scheduled" class="box">
           面试 · {{ active.scheduled.replace('T', ' ') }} · {{ active.mode }}
         </p>
@@ -307,21 +355,19 @@ function move(i: number) {
             }}
           </button>
         </div>
-        <details>
-          <summary>流程记录 · {{ labels[active.status] }}</summary>
-          <div class="flow-entry" v-for="e in events" :key="e.to_status">
-            <b>{{ labels[e.to_status] }}</b><small>{{ time(e.occurred_at) }}</small>
-            <p class="pre" v-if="e.note">{{ e.note }}</p>
-          </div>
-        </details>
         <Report
           v-if="active.report_id"
-          :key="[active.report_id, active.matchStatus, active.verificationSeq, active.status].join('-')"
+          :key="
+            [active.report_id, active.matchStatus, active.verificationSeq, active.status].join('-')
+          "
           @changed="updated"
           @editing="editingReview = $event"
           :id="active.report_id"
           :employer="employer"
         />
+        <button v-if="employer" class="link self-center" @click="scrollToTop">
+          返回顶部处理投递 ↑
+        </button>
       </component>
       <div v-else-if="employer" class="empty">
         <FileCheck2 />
@@ -332,12 +378,15 @@ function move(i: number) {
     <Modal
       v-if="change && active"
       :title="'确认操作 · ' + labels[change.status]"
-      @close="change = undefined"
+      @close="!saving && (change = undefined)"
       ><form class="stack" @submit.prevent="save">
         <p>{{ active.title }} · 投递 #{{ active.id }}</p>
         <template v-if="change.status === 'SCHEDULED'"
           ><label
-            >时间（北京时间）<input type="datetime-local" v-model="change.scheduled" required /></label
+            >时间（北京时间）<input
+              type="datetime-local"
+              v-model="change.scheduled"
+              required /></label
           ><label>方式与地点<input v-model="change.mode" required /></label
         ></template>
         <label
@@ -352,34 +401,22 @@ function move(i: number) {
             :required="change.status === 'REJECTED' || (employer && active.status === 'SCHEDULED')"
           />
         </label>
-        <Button>确认提交</Button>
+        <div class="actions justify-end">
+          <Button variant="secondary" type="button" :disabled="saving" @click="change = undefined"
+            >取消</Button
+          >
+          <Button
+            :disabled="saving"
+            :variant="['REJECTED', 'WITHDRAWN'].includes(change.status) ? 'destructive' : 'default'"
+            >{{ saving ? '正在保存…' : '确认提交' }}</Button
+          >
+        </div>
       </form></Modal
     >
   </section>
 </template>
 
 <style scoped>
-.flow-entry {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 14px;
-  padding-block: 12px;
-  border-bottom: 1px solid #e3eaf3;
-}
-.flow-entry small {
-  font-size: 12px;
-}
-.flow-entry .pre {
-  flex-basis: 100%;
-  margin: 0;
-  color: #41546d;
-}
-.flow-entry:last-child {
-  border: 0;
-}
 .review-alert {
   grid-column: 1/-1;
   display: flex;

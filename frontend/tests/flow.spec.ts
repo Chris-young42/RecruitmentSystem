@@ -73,7 +73,12 @@ test('注册、修改初始密码、后台密钥、简历、审核、投递、�
     low: 15000,
     high: 22000,
     original: '负责订单开发',
-    profile: { skills: 'Spring Boot，MySQL', bonus: '接口自动化', projects: '订单开发', months: 48 },
+    profile: {
+      skills: 'Spring Boot，MySQL',
+      bonus: '接口自动化',
+      projects: '订单开发',
+      months: 48,
+    },
     weights: [35, 25, 20, 20],
   });
   await call(hr, 'jobs/' + job.id + '/transitions', { status: 'PENDING' });
@@ -122,7 +127,8 @@ test('注册、修改初始密码、后台密钥、简历、审核、投递、�
   await hrPage.goto('http://127.0.0.1:18081/employer');
   await hrPage.getByRole('button', { name: /招聘中/ }).click();
   await expect(hrPage.locator('.file-row')).toContainText('后端工程师');
-  await hrPage.getByRole('link', { name: '候选人' }).click();
+  await hrPage.getByRole('link', { name: '查看投递 · 1' }).click();
+  await expect(hrPage).toHaveURL(/candidates\?version=/);
   await hrPage.locator('button[data-app]').first().click();
   await expect(hrPage.locator('.detail')).toContainText('匹配报告');
   await expect(hrPage.getByText('预览 PDF')).toHaveCount(0);
@@ -189,10 +195,30 @@ test('手机端用户名注册和登录', async ({ page }) => {
   await page.getByText('确认并保存').click();
   await expect(page.getByText('手机端校对 · V1')).toBeVisible();
   await page.goto('/');
+  await page.getByLabel('岗位关键词').fill('MySQL');
+  await page.getByLabel('岗位关键词').press('Enter');
+  await expect(page.locator('.applied-filters')).toContainText('MySQL');
+  await page.reload();
+  await expect(page.getByLabel('岗位关键词')).toHaveValue('MySQL');
   await page.locator('a.job').first().click();
+  await expect(page.locator('.share-check')).toContainText('缺少依据的项目不扣分');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByLabel('岗位关键词')).toHaveValue('MySQL');
+  await page.locator('a.job').first().click();
+  await page.getByRole('link', { name: '校对简历' }).click();
+  await expect(page.locator('.field-map')).toContainText('技能');
+  await page.getByText('返回岗位').click();
+  await expect(page.locator('.share-check')).toBeVisible();
+  const link = page.url();
   await page.getByRole('button', { name: '投递岗位' }).click();
   await page.getByRole('button', { name: '确认投递' }).click();
   await expect(page).toHaveURL(/applications/);
   await page.locator('button[data-app]').first().click();
+  await expect(page.getByRole('dialog')).toContainText('匹配报告');
+  await expect(page.locator('.timeline')).toContainText('流程记录 · 已投递');
+  await page.goto(link);
+  await expect(page.getByRole('button', { name: '投递岗位' })).toHaveCount(0);
+  await page.getByText('查看投递进度').click();
   await expect(page.getByRole('dialog')).toContainText('匹配报告');
 });

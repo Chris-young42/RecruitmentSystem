@@ -22,7 +22,8 @@ export function breakdown(report: Row) {
   return names.map((name, i) => {
     const rows: Row[] = details.items.filter((r: Row) => r.dimension === i);
     const weight = details.weights[i];
-    const score = details.scores[i];
+    const raw = details.scores[i];
+    const score = typeof raw === 'number' && raw > 0 && weight ? raw : null;
     const concerns = rows.filter((it) => it.value === 0);
     const threshold = details.threshold ?? 0.6;
     const reasons: string[] = [];

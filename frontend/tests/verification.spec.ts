@@ -46,8 +46,13 @@ async function setupReview(correction = false) {
   const employer = await create('EMPLOYER', 'reviewhr');
   const hr = employer.ctx;
   const candidate = (await create('CANDIDATE', 'reviewcv')).ctx;
-  await call(hr, 'companies/review-requests', { name: '核实测试' + prefix, description: '测试资料' });
-  const company = (await call(a, 'admin/reviews')).companies.find((v: any) => v.name.endsWith(prefix));
+  await call(hr, 'companies/review-requests', {
+    name: '核实测试' + prefix,
+    description: '测试资料',
+  });
+  const company = (await call(a, 'admin/reviews')).companies.find((v: any) =>
+    v.name.endsWith(prefix),
+  );
   await call(a, 'admin/reviews', { id: company.id, kind: 'company', approve: true });
   await call(hr, 'me', undefined, 'GET', 401);
   await call(hr, 'auth/login', employer.data);
@@ -93,7 +98,9 @@ async function setupReview(correction = false) {
     jobVersion: job.versionId,
     resumeVersion: version.id,
   });
-  await expect.poll(async () => (await call(candidate, 'tasks/' + result.taskId)).status).toBe('DONE');
+  await expect
+    .poll(async () => (await call(candidate, 'tasks/' + result.taskId)).status)
+    .toBe('DONE');
   const report = await call(hr, 'matches/' + result.reportId);
   expect(report.status).toBe(correction ? 'ERROR' : 'VERIFY');
   return { admin: a, hr, candidate, report, id: result.applicationId, create };
@@ -241,15 +248,23 @@ test('企业逐项核实、手机端补充、重算、纠错、归档与权限�
   await expect(dialogue.locator('[data-review]')).toHaveCount(0);
   await company.keyboard.press('Escape');
   const retry = await call(candidate, 'applications/' + id + '/rematch', {});
-  await expect.poll(async () => (await call(candidate, 'tasks/' + retry.taskId)).status).toBe('DONE');
+  await expect
+    .poll(async () => (await call(candidate, 'tasks/' + retry.taskId)).status)
+    .toBe('DONE');
   const latest = await app();
   expect(latest.score).toBeNull();
   expect(latest.resume_version).toBe(report.resume_version);
   const record = await call(candidate, 'matches/' + latest.report_id);
   expect(record.verification).toHaveLength(8);
   expect(record.verification.every((e: any) => !e.actor)).toBeTruthy();
-  await call(candidate, 'applications/' + id + '/transitions', { status: 'WITHDRAWN', revision: 0 });
-  await send(hr, 'REOPEN', 409, { reportId: latest.report_id, previousId: record.verification[2].id });
+  await call(candidate, 'applications/' + id + '/transitions', {
+    status: 'WITHDRAWN',
+    revision: 0,
+  });
+  await send(hr, 'REOPEN', 409, {
+    reportId: latest.report_id,
+    previousId: record.verification[2].id,
+  });
   await company.close();
   await seeker.close();
 });
@@ -322,7 +337,9 @@ test('补全已投递简历，原报告可回看，后续重算使用补全版�
   expect(detail.details.scoring).toContain('deepseek-flash');
   await p.setViewportSize({ width: 375, height: 844 });
   await expect(p.locator('[data-item=J1]')).toContainText('K8s');
-  expect(await p.locator('.report').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(2);
+  expect(await p.locator('.report').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(
+    2,
+  );
   const phone = await browser.newPage({
     storageState: await hr.storageState(),
     viewport: { width: 390, height: 844 },
@@ -370,6 +387,53 @@ test('补全已投递简历，原报告可回看，后续重算使用补全版�
         (e) => e.clientHeight <= innerHeight && e.scrollTop > 0 && e.scrollWidth <= e.clientWidth,
       ),
   ).toBe(true);
+  for (const scenario of ['partial', 'missing', 'legacy']) {
+    await phone.route('**/matches/' + updated.report_id, (route) => {
+      const details = structuredClone(detail.details);
+      const partial = scenario === 'partial';
+      const legacy = scenario === 'legacy';
+      const blank = legacy ? 0 : null;
+      Object.assign(details, {
+        warning: undefined,
+        scores: [blank, blank, blank, partial ? 0.9 : blank],
+        referenceScore: partial ? 90 : undefined,
+        ratedCount: partial ? 1 : 0,
+        criteriaCount: 5,
+      });
+      for (const row of details.items.slice(1)) {
+        Object.assign(row, {
+          value: blank,
+          judgment: legacy ? '证据不足' : '待补充',
+          reason: '请补充相关经历',
+        });
+      }
+      if (partial)
+        Object.assign(details.items[5], {
+          value: 0.9,
+          judgment: '充分匹配',
+          reason: '区间重合',
+          evidence: [cite],
+        });
+      return route.fulfill({
+        json: { ...detail, details, score: blank, status: legacy ? 'LEGACY' : 'PARTIAL' },
+      });
+    });
+    await phone.reload();
+    await phone.locator('[data-app]').first().click();
+    await expect(phone.locator('.score')).toContainText(
+      scenario === 'legacy' ? '待重评' : '待补充或核对',
+    );
+    await expect(phone.locator('.report [role=meter]')).toHaveCount(scenario === 'partial' ? 1 : 0);
+    await expect(phone.locator('.summary-block')).toContainText(
+      scenario === 'partial' ? '参考分 90' : scenario === 'legacy' ? '待重评' : '暂无可评分的要求',
+    );
+    await expect(phone.locator('.report')).not.toContainText(
+      /(?:^|\D)0(?:\.00)?\s*(?:分|\/\s*100)/,
+    );
+    await expect(phone.locator('[data-item=J2]')).toContainText(
+      scenario === 'legacy' ? '待重评' : '暂不计分',
+    );
+  }
   await phone.close();
   const retry = await call(hr, 'applications/' + id + '/rematch', {});
   await expect.poll(async () => (await call(hr, 'tasks/' + retry.taskId)).status).toBe('DONE');

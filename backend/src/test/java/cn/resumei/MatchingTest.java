@@ -17,7 +17,7 @@ class MatchingTest {
 
   @Test
   void documentExample() {
-    double[] scores = {2.0 / 3, 0.9, 0.75, 1};
+    Double[] scores = {2.0 / 3, 0.9, 0.75, 1.0};
     assertEquals("80.83", Matching.score(Core.json("[35,25,20,20]"), scores).toPlainString());
     assertEquals("82.00", Matching.score(Core.json("[30,30,20,20]"), scores).toPlainString());
   }

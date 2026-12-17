@@ -28,7 +28,18 @@ export function problem(e: unknown) {
       ({ 401: '请重新登录', 403: '操作未获授权，请刷新后重试', 409: '记录已更新' } as Row)[
         e.response?.status || 0
       ] ||
-      '服务连接失败，请稍后重试'
+      (
+        {
+          400: '请核对填写的内容',
+          404: '记录不存在或已失效',
+          413: '文件过大，请缩小后重试',
+          429: '操作频繁，请稍后重试',
+          500: '服务暂时异常，请重试',
+          502: '服务暂时不可用，请稍后重试',
+          503: '服务暂时不可用，请稍后重试',
+        } as Row
+      )[e.response?.status || 0] ||
+      (e.code === 'ECONNABORTED' ? '请求超时，请检查网络后重试' : '服务连接失败，请稍后重试')
     );
   return e instanceof Error ? e.message : '操作失败';
 }
@@ -42,7 +53,8 @@ export async function resumePdf(id: number, signal: AbortSignal) {
       })
     ).data;
   } catch (e) {
-    if (axios.isAxiosError(e) && e.response?.status === 401) window.dispatchEvent(new Event('expired'));
+    if (axios.isAxiosError(e) && e.response?.status === 401)
+      window.dispatchEvent(new Event('expired'));
     throw e;
   }
 }
@@ -66,7 +78,12 @@ export async function api<T = any>(
     ).data;
   } catch (e) {
     csrf = null;
-    if (axios.isAxiosError(e) && e.response?.status === 401 && url !== '/me' && url !== '/auth/login')
+    if (
+      axios.isAxiosError(e) &&
+      e.response?.status === 401 &&
+      url !== '/me' &&
+      url !== '/auth/login'
+    )
       window.dispatchEvent(new Event('expired'));
     throw e;
   } finally {
@@ -131,6 +148,8 @@ export const labels: Record<string, string> = {
   PUBLISHED: '已发布',
   WAITING: '计算中',
   SCORED: '已评分',
+  PARTIAL: '待补充或核对',
+  LEGACY: '待重评',
   CONFLICT: '条件冲突',
   VERIFY: '待核实',
   ERROR: '计算异常',
@@ -141,7 +160,8 @@ export const names = ['技能语义', '项目相关性', '工作经历', '求职
 export function money(job: Row) {
   return job.low / 1000 + '–' + job.high / 1000 + 'K';
 }
-export const time = (s: string) => (s ? new Date(s).toLocaleString('zh-CN', { hour12: false }) : '—');
+export const time = (s: string) =>
+  s ? new Date(s).toLocaleString('zh-CN', { hour12: false }) : '—';
 export const routeHome = (u?: User | null) =>
   u?.must_change
     ? '/account'

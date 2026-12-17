@@ -10,7 +10,12 @@ import { breakdown, highlightIds, point } from './report';
 import Modal from './Modal.vue';
 import VerificationPanel from './VerificationPanel.vue';
 import { Button } from '@/components/ui/button';
-const props = defineProps<{ id: number; employer?: boolean; historical?: boolean; records?: Row[] }>();
+const props = defineProps<{
+  id: number;
+  employer?: boolean;
+  historical?: boolean;
+  records?: Row[];
+}>();
 const emit = defineEmits<{ changed: []; editing: [value: boolean] }>();
 const archive = ref(0);
 const data = ref<Row>(),
@@ -21,6 +26,8 @@ const data = ref<Row>(),
   loading = ref(false);
 const colors = ['#1677ee', '#7361df', '#149c8d', '#dd9127'];
 const scores = computed(() => (data.value?.details?.scores ? breakdown(data.value) : []));
+const partial = computed(() => data.value?.status === 'PARTIAL');
+const legacy = computed(() => data.value?.status === 'LEGACY' || data.value?.score === 0);
 const reasons = computed(() => scores.value.filter((s) => s.reason));
 const highlights = computed(() => highlightIds(data.value?.details || {}));
 function requirement(id: string) {
@@ -60,7 +67,7 @@ async function send() {
     <div class="row heading-line">
       <h2>匹配报告</h2>
       <span class="score" :data-status="data.status">{{
-        data.score != null ? point(data.score) + ' 分' : labels[data.status]
+        legacy ? labels.LEGACY : data.score > 0 ? point(data.score) + ' 分' : labels[data.status]
       }}</span>
     </div>
     <div class="versions">
@@ -87,11 +94,12 @@ async function send() {
     </dl>
     <p
       class="muted text-sm"
-      v-if="
-        data.score != null && !data.details?.scoring && data.current && data.canVerify && !historical
-      "
+      v-if="legacy || (data.score > 0 && !data.details?.scoring?.endsWith(':rubric-v2'))"
     >
-      这是旧版评分。点击「AI 重新匹配」可按当前简历生成新报告，原报告将保留。
+      旧版评分可能将缺少依据的要求计入总分。<span
+        v-if="data.current && data.canVerify && !historical"
+        >点击「AI 重新匹配」可按当前简历生成新报告，原报告将保留。</span
+      >
     </p>
     <Assessment v-if="employer" :report="data" :historical="historical" />
     <p v-if="data.status === 'WAITING'" class="box muted" role="status">
@@ -103,33 +111,80 @@ async function send() {
     <p v-if="!data.application_id && data.status === 'VERIFY'" class="box muted">
       这是投递前的试算。可先在「我的简历」补齐下列待核实项，再选用新版本试算。投递后由企业核实。
     </p>
-    <div v-if="data.score != null" class="summary-block">
-      <div class="metric-heading">
-        <strong>{{ data.details.scoring ? 'DeepSeek 分项评分' : '分项得分 · 旧版规则' }}</strong><small
-          >得分 / 满分</small
-        >
+    <div v-if="scores.length" class="summary-block">
+      <div v-if="partial" class="coverage">
+        <div class="row flex-wrap">
+          <strong>{{
+            data.details.referenceScore > 0
+              ? '参考分 ' + point(data.details.referenceScore)
+              : '暂无可评分的要求'
+          }}</strong>
+          <span>已评 {{ data.details.ratedCount }} / {{ data.details.criteriaCount }} 项</span>
+        </div>
+        <p>
+          仅统计有依据的项目，未评项不扣分。{{
+            data.details.referenceScore > 0
+              ? '参考分按有分维度的相对权重计算，不参与排名。'
+              : '资料不足，暂不计算综合分。'
+          }}
+        </p>
+        <p>
+          {{
+            employer
+              ? '请在「匹配依据」中核对待评项，可在面试时追问。'
+              : data.canSupplement && !historical
+                ? '可根据下方「匹配依据」补全资料并重新匹配。'
+                : '请查看下方「匹配依据」了解待补充或核对的内容。'
+          }}
+        </p>
       </div>
-      <div v-for="(row, i) in scores" :key="row.name" class="metric" :style="{ '--accent': colors[i] }">
-        <span>{{ row.name }}</span>
-        <div class="track" role="meter" :aria-label="row.name" :aria-valuenow="row.score * 100">
-          <i :style="{ width: (row.weight ? row.score * 100 : 0) + '%' }" />
+      <div class="metric-heading">
+        <strong>{{
+          data.details.scoring ? 'DeepSeek 分项评分' : '分项得分 · 旧版规则'
+        }}</strong><small>{{ partial ? '已评项均分 / 满分' : '得分 / 满分' }}</small>
+      </div>
+      <div
+        v-for="(row, i) in scores"
+        :key="row.name"
+        class="metric"
+        :style="{ '--accent': colors[i] }"
+      >
+        <span
+          >{{ row.name
+          }}<small v-if="partial && row.total" class="block text-left"
+            >已评 {{ row.matched }}/{{ row.total }}</small
+          ></span
+        >
+        <div
+          v-if="row.score != null"
+          class="track"
+          role="meter"
+          :aria-label="row.name"
+          :aria-valuenow="row.score * 100"
+        >
+          <i :style="{ width: row.score * 100 + '%' }" />
         </div>
-        <div class="points" v-if="row.weight">
-          <b>{{ (row.score * row.weight).toFixed(2) }}</b><span>/ {{ row.weight }}</span>
+        <div v-else class="unrated" aria-hidden="true"></div>
+        <div class="points" v-if="row.score != null">
+          <b>{{ partial ? point(row.score * 100) : (row.score * row.weight).toFixed(2) }}</b><span
+            >/ {{ partial ? 100 : row.weight }}</span
+          >
         </div>
-        <small v-else>未计分</small>
+        <small v-else>{{ !row.weight ? '未计分' : partial ? '暂未评分' : '待重评' }}</small>
       </div>
       <div class="explanation" v-if="data.details.scoring">
         <p class="context">
           每项由 AI 结合简历上下文评估，按岗位权重汇总。下方「匹配依据」可查看理由和引用原文。
         </p>
         <p class="context" v-if="data.hardSkills">必备技能用于核实，技能分按加分技能计算。</p>
-        <p class="context" v-if="data.details.retrievalWarning">{{ data.details.retrievalWarning }}</p>
+        <p class="context" v-if="data.details.retrievalWarning">
+          {{ data.details.retrievalWarning }}
+        </p>
       </div>
       <div class="explanation" v-else-if="reasons.length">
         <h4><Info :size="16" />得分说明</h4>
-        <p v-if="data.score === 0 && data.fieldTypes?.length" class="context">
-          已确认字段为「{{ data.fieldTypes.join('、') }}」。无依据的项计 0 分。
+        <p v-if="legacy && data.fieldTypes?.length" class="context">
+          已确认字段为「{{ data.fieldTypes.join('、') }}」。
         </p>
         <dl class="facts">
           <template v-for="row in reasons" :key="row.name"
@@ -140,7 +195,9 @@ async function send() {
       </div>
       <p
         class="muted"
-        v-if="data.details.summary && !highlights.size && !data.details.summary.startsWith('匹配度 ')"
+        v-if="
+          data.details.summary && !highlights.size && !data.details.summary.startsWith('匹配度 ')
+        "
       >
         {{ data.details.summary }}
       </p>
@@ -170,7 +227,7 @@ async function send() {
         <button class="row line w-full text-left" :key="old.id" @click="archive = old.id">
           <small>#{{ old.id }}</small
           ><time>{{ time(old.created_at) }}</time
-          ><span class="link">{{ old.score != null ? old.score + ' 分' : labels[old.status] }} →</span>
+          ><span class="link">{{ old.score > 0 ? old.score + ' 分' : labels[old.status] }} →</span>
         </button>
       </HistoryPages>
     </details>
@@ -266,6 +323,8 @@ async function send() {
   font-size: 22px;
   letter-spacing: -0.03em;
 }
+.score[data-status='PARTIAL'],
+.score[data-status='LEGACY'],
 .score[data-status='VERIFY'],
 .score[data-status='ERROR'],
 .score[data-status='CONFLICT'] {
@@ -336,6 +395,26 @@ async function send() {
 }
 .metric > span {
   color: #354864;
+}
+.metric > span small {
+  text-align: left;
+  color: #63748b;
+}
+.coverage {
+  display: grid;
+  gap: 5px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e3eaf3;
+  color: #455f7b;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.coverage strong {
+  font-size: 16px;
+  color: #204875;
+}
+.unrated {
+  border-top: 1px dashed #b6c7d9;
 }
 .track {
   height: 7px;

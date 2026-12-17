@@ -111,12 +111,12 @@ defineExpose({ locate });
               >来自{{ it.matchedField }} · {{ it.matchedTerm }}</small
             >
             <small
-              v-if="it.judgment === '未找到足够依据' && typeof it.similarity === 'number'"
+              v-if="it.dimension >= 0 && !(it.value > 0) && !report.details.warning"
               class="low"
-              >相似度 {{ point(it.similarity * 100) }}% · 计 0 分</small
+              >{{ it.value === 0 ? '旧版结果 · 待重评' : '暂不计分' }}</small
             >
-            <small v-else-if="it.reason">{{ point(it.value * 100) }} / 100</small>
-            <small v-else-if="it.dimension >= 0 && !report.details.warning"
+            <small v-else-if="it.reason && it.value > 0">{{ point(it.value * 100) }} / 100</small>
+            <small v-else-if="it.dimension >= 0 && it.value > 0 && !report.details.warning"
               >{{ point(it.value * 100) }}%</small
             >
           </div>

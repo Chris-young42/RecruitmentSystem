@@ -68,8 +68,10 @@ class AiScoringTest {
                   """);
             });
     var scores = AiScoring.evaluate(models, job, fields, d, "run");
-    assertArrayEquals(new double[] {.74, .92, .50, .95}, scores, 1e-8);
-    assertEquals("77.90", Matching.score(weights, scores).toPlainString());
+    assertArrayEquals(new Double[] {.74, .92, .50, .95}, scores);
+    d.set("weights", weights);
+    assertEquals("77.90", Matching.summarize(d, scores).toPlainString());
+    assertFalse(d.has("referenceScore"));
     assertEquals(41, d.at("/items/0/evidence/0").asInt());
   }
 
@@ -80,6 +82,9 @@ class AiScoringTest {
             "{\"id\":\"J1\",\"score\":88,\"reason\":\"好\",\"evidence\":[99]}",
             "{\"id\":\"J1\",\"score\":88,\"reason\":\"好\",\"evidence\":[]}",
             "{\"id\":\"J1\",\"score\":101,\"reason\":\"好\",\"evidence\":[41]}",
+            "{\"id\":\"J1\",\"reason\":\"未提及\",\"evidence\":[]}",
+            "{\"id\":\"J1\",\"score\":-1,\"reason\":\"未提及\",\"evidence\":[]}",
+            "{\"id\":\"J1\",\"score\":null,\"reason\":\"需核对\",\"evidence\":[99]}",
             "{\"id\":\"J1\",\"score\":95,\"reason\":\"年龄合适\",\"evidence\":[41]}",
             "{\"id\":\"J2\",\"score\":75,\"reason\":\"好\",\"evidence\":[41]}",
             "")) {
@@ -110,8 +115,47 @@ class AiScoringTest {
                 """));
     assertThrows(Problem.class, () -> AiScoring.evaluate(models, job, fields, d, "t"));
     assertEquals("待计算", d.at("/items/0/judgment").asText());
-    assertEquals(0, AiScoring.evaluate(models, job, fields, d, "t")[0]);
+    d.set("weights", json("[100,0,0,0]"));
+    var scores = AiScoring.evaluate(models, job, fields, d, "t");
+    assertNull(Matching.summarize(d, scores));
+    assertTrue(d.at("/items/0/value").isNull());
+    assertEquals("待补充", d.at("/items/0/judgment").asText());
+    assertTrue(d.at("/scores/0").isNull());
+    assertFalse(d.has("referenceScore"));
     assertTrue(d.has("retrievalWarning"));
+  }
+
+  @Test
+  void incompleteEvidenceOnlyGivesAnUnrankedReferenceWithCoverage() {
+    var d = obj();
+    var weights = json("[35,25,20,20]");
+    d.set("weights", weights);
+    AiScoring.addCriteria(
+        d.putArray("items"),
+        json("{\"skills\":\"缓存,队列\",\"projects\":\"订单\",\"months\":24}"),
+        weights,
+        job);
+    when(models.chat(anyString(), anyString(), anyString(), anyString()))
+        .thenReturn(
+            json(
+                """
+                {"ratings":[
+                  {"id":"J1","score":80,"reason":"有相关经验","evidence":[41]},
+                  {"id":"J2","score":null,"reason":"请补充队列经验","evidence":[]},
+                  {"id":"J3","score":0,"reason":"请补充项目职责","evidence":[]},
+                  {"id":"J4","score":60,"reason":"有相关工作","evidence":[41]},
+                  {"id":"J5","score":100,"reason":"岗位方向一致","evidence":[42]},
+                  {"id":"J6","score":0,"reason":"薪资范围需核对","evidence":[42]}]}
+                """));
+    var scores = AiScoring.evaluate(models, job, fields, d, "t");
+    assertNull(Matching.summarize(d, scores));
+    assertArrayEquals(new Double[] {.8, null, .6, 1.0}, scores);
+    assertEquals(80, d.path("referenceScore").asInt());
+    assertEquals(3, d.path("ratedCount").asInt());
+    assertEquals(6, d.path("criteriaCount").asInt());
+    assertEquals("待核对", d.at("/items/5/judgment").asText());
+    assertTrue(d.at("/items/5/value").isNull());
+    assertEquals(42, d.at("/items/5/evidence/0").asInt());
   }
 
   @Test

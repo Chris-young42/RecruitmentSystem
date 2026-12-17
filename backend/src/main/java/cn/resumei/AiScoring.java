@@ -7,7 +7,7 @@ import com.fasterxml.jackson.databind.node.*;
 import java.util.*;
 
 final class AiScoring {
-  static final String VERSION = Models.CHAT + ":rubric-v1";
+  static final String VERSION = Models.CHAT + ":rubric-v2";
   static final String PURPOSE = "AI人岗评分";
   static final int BATCH = 16;
   static final List<String> DIMENSIONS = List.of("技能语义", "项目相关性", "工作经历", "求职意向");
@@ -19,12 +19,13 @@ final class AiScoring {
       技能看实际运用和深度，项目看职责、成果与复杂度，工作看相关经历和有效月数，意向看明确目标、岗位族和月薪区间。
       不得把否定、学习计划、岗位要求或关键词堆砌当作实际经历。不能从经历推断期望薪资。重叠月份不重复计算。
       hints 是可选的参考证据编号，不代表分数或结论。证据可跨字段引用，只有 evidence 中的 id 才能引用。
-      每项给整数分 0 到 100。0 为没有依据或明确冲突，1至39 为弱相关，40至69 为部分相关或可迁移，
+      每项有可评价的相关证据时给整数分 1 到 100。1至39 为弱相关，40至69 为部分相关或可迁移，
       70至89 为基本胜任但有差距，90至100 为直接且充分的证据。有证据时写明事实及与要求的关系，非满分说明差距。
       不根据姓名、联系方式、性别、民族、年龄、婚育、健康等个人属性评价，不输出录用建议、排名、总分和个人信息。
       仅返回 JSON {"ratings":[{"id":"J1","score":78,"evidence":[12],"reason":"说明证据与要求的联系和差距"}]}。
       criteria 每个 id 恰好返回一次。reason 用一句简洁中文，最多120字，不写编号。正分必须引用1至3个相关证据整数编号。
-      找不到依据时给0分，evidence 为空数组，并说明缺失信息，不能断言求职者没有能力。
+      不得给零分。无法评价时 score 必须为 JSON null，不能用最低分代替。缺少信息时 evidence 为空数组，
+      指出需要补充的具体内容，不能断言求职者没有能力。有明确冲突时 score 也为 null，引用冲突原文并说明需核对之处。
       """;
 
   static void addCriteria(
@@ -47,6 +48,7 @@ final class AiScoring {
       if (groups.get(dim).isEmpty()) throw new Problem(422, "岗位缺少" + DIMENSIONS.get(dim) + "的评分要求");
       for (int i = 0; i < groups.get(dim).size(); i++) {
         var row = Matching.item(items, dim, groups.get(dim).get(i), 0, List.of(), "待计算");
+        row.putNull("value");
         if (dim == 3) row.put("intentKind", i == 0 ? "岗位" : "薪资");
       }
     }
@@ -83,7 +85,7 @@ final class AiScoring {
     if (!valid) throw new Problem(502, "AI 评分不完整、分值无效或引用了无法核对的证据，请重新匹配");
   }
 
-  record Rating(int score, String reason, List<Long> evidence) {}
+  record Rating(Integer score, String reason, List<Long> evidence) {}
 
   static Map<String, Rating> validate(JsonNode response, Set<String> ids, Set<Long> evidence) {
     JsonNode ratings = response.path("ratings");
@@ -94,13 +96,15 @@ final class AiScoring {
       require(ids.contains(id) && !result.containsKey(id));
       var number = row.path("score");
       require(
-          number.isIntegralNumber()
-              && number.canConvertToInt()
-              && number.intValue() >= 0
-              && number.intValue() <= 100);
-      int score = number.intValue();
+          number.isNull()
+              || (number.isIntegralNumber()
+                  && number.canConvertToInt()
+                  && number.intValue() >= 0
+                  && number.intValue() <= 100));
+      // A model returning a legacy zero cannot turn uncertainty into a numeric penalty.
+      Integer score = number.isNull() || number.intValue() == 0 ? null : number.intValue();
       var refs = row.path("evidence");
-      require(refs.isArray() && refs.size() <= 3 && (score == 0 || !refs.isEmpty()));
+      require(refs.isArray() && refs.size() <= 3 && (score == null || !refs.isEmpty()));
       var seen = new LinkedHashSet<Long>();
       for (var ref : refs)
         require(
@@ -119,7 +123,7 @@ final class AiScoring {
     return result;
   }
 
-  static double[] evaluate(
+  static Double[] evaluate(
       Models models, Map<String, Object> job, JsonNode fields, ObjectNode details, String trace) {
     List<ObjectNode> criteria = new ArrayList<>();
     for (var row : details.path("items"))
@@ -180,30 +184,30 @@ final class AiScoring {
       ratings.putAll(validate(response, ids, allowed));
     }
     // Publish only after every batch and citation is valid.
-    double[] sums = new double[4];
+    Double[] averages = new Double[4];
+    int[] sums = new int[4];
     int[] count = new int[4];
     var highlights = details.putArray("highlightIds");
     for (var row : criteria) {
       String id = str(row, "id");
       Rating rating = ratings.get(id);
       int dim = row.path("dimension").asInt();
+      row.put("reason", rating.reason());
+      row.set("evidence", om.valueToTree(rating.evidence()));
+      if (rating.score() == null) {
+        row.putNull("value").put("judgment", rating.evidence().isEmpty() ? "待补充" : "待核对");
+        continue;
+      }
       int points = rating.score();
       row.put("value", points / 100.0)
-          .put("reason", rating.reason())
-          .put(
-              "judgment",
-              points >= 90
-                  ? "充分匹配"
-                  : points >= 70
-                      ? "基本匹配"
-                      : points > 0 ? "部分相关" : rating.evidence().isEmpty() ? "证据不足" : "未匹配");
-      row.set("evidence", om.valueToTree(rating.evidence()));
+          .put("judgment", points >= 90 ? "充分匹配" : points >= 70 ? "基本匹配" : "部分相关");
       sums[dim] += points;
       count[dim]++;
       if ((points >= 90 || points < 40) && highlights.size() < 4) highlights.add(id);
     }
-    for (int i = 0; i < 4; i++) if (count[i] > 0) sums[i] /= 100.0 * count[i];
-    return sums;
+    for (int i = 0; i < 4; i++) if (count[i] > 0) averages[i] = sums[i] / (100.0 * count[i]);
+    details.put("ratedCount", Arrays.stream(count).sum()).put("criteriaCount", criteria.size());
+    return averages;
   }
 
   static final String REVIEW =

@@ -6,6 +6,7 @@ import App from './App.vue';
 import Home from './Home.vue';
 import './style.css';
 import './surfaces.css';
+import './interaction.css';
 
 const router = createRouter({
   history: createWebHistory(),
@@ -21,7 +22,11 @@ const router = createRouter({
       meta: { role: 'CANDIDATE' },
     },
     { path: '/employer', component: () => import('./Employer.vue'), meta: { role: 'EMPLOYER' } },
-    { path: '/candidates', component: () => import('./Applications.vue'), meta: { role: 'EMPLOYER' } },
+    {
+      path: '/candidates',
+      component: () => import('./Applications.vue'),
+      meta: { role: 'EMPLOYER' },
+    },
     { path: '/admin/:tab', component: () => import('./Admin.vue'), meta: { role: 'ADMIN' } },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
@@ -31,11 +36,33 @@ const router = createRouter({
       ? false
       : { top: 0 }),
 });
+const titles: Record<string, string> = {
+  '/': '寻找岗位',
+  '/auth': '登录与注册',
+  '/account': '账户与安全',
+  '/resumes': '我的简历',
+  '/applications': '投递进度',
+  '/employer': '岗位管理',
+  '/candidates': '候选人',
+  '/admin/metrics': '招聘概览',
+  '/admin/reviews': '审核中心',
+  '/admin/models': '模型配置',
+  '/admin/logs': '日志与反馈',
+  '/admin/rules': '匹配权重',
+};
+router.afterEach((to, from, failure) => {
+  if (failure) return;
+  document.title = (titles[to.path] || (to.params.id ? '岗位详情' : '工作台')) + ' · 简遇';
+  if (from.path !== to.path && !from.params.id && !to.params.id && from.matched.length)
+    document.getElementById('main-content')?.focus({ preventScroll: true });
+});
 const app = createApp(App).use(createPinia());
 const session = account();
 router.beforeEach((to) => {
+  if (to.params.tab && !titles[to.path]) return '/admin/metrics';
   const u = session.user;
-  if (!u && (to.meta.secure || to.meta.role)) return { path: '/auth', query: { next: to.fullPath } };
+  if (!u && (to.meta.secure || to.meta.role))
+    return { path: '/auth', query: { next: to.fullPath } };
   if (
     u &&
     (to.path === '/auth' ||

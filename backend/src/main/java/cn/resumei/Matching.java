@@ -42,10 +42,28 @@ class Matching {
     return Math.clamp(x / Math.sqrt(y * z), 0, 1);
   }
 
-  static BigDecimal score(JsonNode weights, double[] scores) {
+  static BigDecimal score(JsonNode weights, Double[] scores) {
     double total = 0;
-    for (int i = 0; i < 4; i++) total += weights.get(i).asDouble() * scores[i];
-    return BigDecimal.valueOf(total).setScale(2, RoundingMode.HALF_UP);
+    int covered = 0;
+    for (int i = 0; i < 4; i++) {
+      if (scores[i] == null) continue;
+      int weight = weights.get(i).asInt();
+      total += weight * scores[i];
+      covered += weight;
+    }
+    if (covered == 0) return null;
+    return BigDecimal.valueOf(total)
+        .multiply(BigDecimal.valueOf(100))
+        .divide(BigDecimal.valueOf(covered), 2, RoundingMode.HALF_UP);
+  }
+
+  // Only fully evaluated reports participate in the employer's score ranking.
+  static BigDecimal summarize(ObjectNode details, Double[] scores) {
+    details.set("scores", om.valueToTree(scores));
+    var total = score(details.path("weights"), scores);
+    if (details.path("ratedCount").asInt() == details.path("criteriaCount").asInt()) return total;
+    if (total != null) details.put("referenceScore", total);
+    return null;
   }
 
   static int months(List<String> entries, YearMonth cutoff) {
@@ -230,8 +248,8 @@ class Matching {
       AiScoring.addCriteria(items, p, w, data);
       if (!models.ready("deepseek")) throw new Problem(503, "未配置 DeepSeek，请联系管理员配置后重新匹配");
       var scores = AiScoring.evaluate(models, data, fields, details, trace);
-      details.set("scores", om.valueToTree(scores));
-      return save(id, state, details, score(w, scores));
+      var total = summarize(details, scores);
+      return save(id, total == null ? "PARTIAL" : state, details, total);
     } catch (Problem ex) {
       details.put("warning", ex.getMessage());
       return save(id, "ERROR", details, null);

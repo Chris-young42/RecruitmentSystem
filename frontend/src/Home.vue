@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import JobProfile from './JobProfile.vue';
 import Pager from './Pager.vue';
 import { usePages } from './pages';
-import { ref, watch, onMounted, computed } from 'vue';
+import { ref, watch, computed, onBeforeUnmount, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
+  X,
+  LoaderCircle,
   Search,
   MapPin,
   ChevronDown,
@@ -27,7 +30,8 @@ import {
 } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { account, api, post, poll, money, notify, type Row } from './api';
+import { missingFields } from './ux';
+import { account, labels, problem, api, post, poll, money, notify, type Row } from './api';
 import Modal from './Modal.vue';
 import Report from './Report.vue';
 const store = account(),
@@ -62,72 +66,145 @@ const dimensions = [
   ['工作经历', '结合相关经历与岗位要求的年限，核对工作内容和起止年月。'],
   ['求职意向', '比较目标岗位和薪资区间。若工作地点是硬性条件，系统会先核对城市。'],
 ];
-function reset() {
-  q.value = city.value = '';
-  salary.value = 0;
-  search();
-}
 const cities = ref<string[]>([]);
 const submitted = ref('');
+const selected = computed(() => resumes.value.find((r) => r.id === version.value));
+const missing = computed(() => missingFields((selected.value?.fieldKinds || '').split(',')));
+const detailError = ref(''),
+  actionError = ref(''),
+  opening = ref(false);
+const reportRoot = ref<HTMLElement>();
+const criteria = computed(() =>
+  [
+    { key: 'q', label: submitted.value },
+    { key: 'city', label: city.value },
+    { key: 'salary', label: salary.value ? '月薪上限 ≥ ' + salary.value / 1000 + 'K' : '' },
+  ].filter((c) => c.label),
+);
+function reset(key = 'all') {
+  if (key === 'all' || key === 'q') q.value = '';
+  if (key === 'all' || key === 'city') city.value = '';
+  if (key === 'all' || key === 'salary') salary.value = 0;
+  search();
+}
 function search() {
   submitted.value = q.value.trim();
   return turn(1);
 }
-async function turn(page: number, size = result.size) {
+function turn(page: number, size = result.size) {
+  const query = {
+    q: submitted.value || undefined,
+    city: city.value || undefined,
+    salary: salary.value || undefined,
+    sort: sort.value === 'new' ? undefined : sort.value,
+    page: page === 1 ? undefined : page,
+    size: size === 10 ? undefined : size,
+  };
+  if (router.resolve({ path: '/', query }).fullPath === route.fullPath) return refresh();
+  return router.replace({ path: '/', query });
+}
+function fromQuery(k: string) {
+  const v = route.query[k];
+  return typeof v === 'string' ? v : '';
+}
+async function refresh() {
+  q.value = submitted.value = fromQuery('q').slice(0, 120);
+  city.value = fromQuery('city').slice(0, 80);
+  salary.value = [8000, 15000, 25000, 40000].includes(Number(fromQuery('salary')))
+    ? Number(fromQuery('salary'))
+    : 0;
+  sort.value = fromQuery('sort') === 'pay' ? 'pay' : 'new';
+  const n = Number(fromQuery('page')),
+    limit = Number(fromQuery('size'));
+  filtered.value = !!criteria.value.length;
   try {
     if (
       !(await fetchPage(
         '/jobs',
         { q: submitted.value, city: city.value, salary: salary.value, sort: sort.value },
-        page,
-        size,
+        Number.isInteger(n) && n > 0 && n < 2147483647 ? n : 1,
+        [5, 10, 20, 50].includes(limit) ? limit : 10,
       ))
     )
       return;
-    filtered.value = !!(submitted.value || city.value || salary.value);
-    if (result.extra.cities) {
-      cities.value = result.extra.cities;
-      directions.value = result.extra.directions;
-    }
+    cities.value = result.extra.cities || [];
+    if (city.value && !cities.value.includes(city.value)) cities.value.unshift(city.value);
+    directions.value = result.extra.directions || [];
   } catch {
-    /* The list shows a retry action. */
+    /* inline retry */
   }
 }
-onMounted(search);
-watch(
-  () => route.params.id,
-  async (id) => {
-    job.value = undefined;
-    report.value = version.value = 0;
-    confirm.value = false;
-    if (id) {
-      job.value = await api('/jobs/' + id);
-      if (store.user?.role === 'CANDIDATE') {
-        resumes.value = await api<Row[]>('/resumes?options=true');
-        version.value = resumes.value[0]?.id || 0;
-      }
-    }
-  },
-  { immediate: true },
-);
+watch(() => JSON.stringify(route.query), refresh, { immediate: true });
+let request = 0;
+onBeforeUnmount(() => {
+  request++;
+});
+async function openJob() {
+  const id = String(route.params.id || ''),
+    token = ++request;
+  job.value = undefined;
+  resumes.value = [];
+  detailError.value = actionError.value = busy.value = '';
+  report.value = version.value = 0;
+  opening.value = !!id;
+  confirm.value = false;
+  if (!id) return;
+  try {
+    if (!/^\d+$/.test(id)) throw new Error('岗位链接无效');
+    const current = await api('/jobs/' + id);
+    if (token !== request) return;
+    const versions =
+      store.user?.role === 'CANDIDATE' && !current.application
+        ? await api<Row[]>('/resumes?options=true')
+        : [];
+    if (token !== request) return;
+    resumes.value = versions;
+    version.value = versions[0]?.id || 0;
+    job.value = current;
+  } catch (e) {
+    if (token === request) detailError.value = problem(e);
+  } finally {
+    if (token === request) opening.value = false;
+  }
+}
+watch(() => route.params.id, openJob, { immediate: true });
+function closeJob() {
+  if (busy.value === 'apply') return;
+  const destination = { path: '/', query: route.query };
+  if (window.history.state?.back === router.resolve(destination).fullPath) router.back();
+  else router.replace(destination);
+}
 async function submit(apply: boolean) {
   if (!job.value || !version.value || busy.value) return;
+  const token = request,
+    chosen = version.value;
   busy.value = apply ? 'apply' : 'preview';
+  actionError.value = '';
+  if (!apply) report.value = 0;
   try {
     const res = await post(apply ? '/applications' : '/matches/preview', {
       jobId: job.value.id,
       jobVersion: job.value.versionId,
-      resumeVersion: version.value,
+      resumeVersion: chosen,
     });
+    if (token !== request) return;
     if (apply) {
-      notify('投递成功');
+      notify('投递成功，可在「投递进度」跟踪处理结果');
       await router.push('/applications');
       return;
     }
-    report.value = (await poll(res)).reportId;
+    const result = await poll(res);
+    if (token !== request || chosen !== version.value) return;
+    report.value = result.reportId;
+    await nextTick();
+    reportRoot.value?.scrollIntoView({ block: 'start' });
+  } catch (e) {
+    if (token === request) actionError.value = problem(e);
   } finally {
-    busy.value = '';
-    confirm.value = false;
+    if (token === request) {
+      busy.value = '';
+      confirm.value = false;
+    }
   }
 }
 </script>
@@ -207,7 +284,8 @@ async function submit(apply: boolean) {
           type="search"
           v-model="q"
           aria-label="岗位关键词"
-          placeholder="搜索职位、公司或方向"
+          maxlength="120"
+          placeholder="搜索职位、技能或公司"
         />
         <Button
           ><span class="hidden sm:inline">搜索岗位</span><Search class="sm:hidden" /><span
@@ -225,7 +303,7 @@ async function submit(apply: boolean) {
             q = word;
             search();
           "
-          :aria-pressed="q === word"
+          :aria-pressed="submitted === word"
         >
           {{ word }}
         </button>
@@ -246,7 +324,7 @@ async function submit(apply: boolean) {
             :class="{ link: filter || salary }"
             @click="filter = !filter"
           >
-            <SlidersHorizontal :size="16" />筛选{{ salary ? ' · ' + salary / 1000 + 'K+' : '' }}
+            <SlidersHorizontal :size="16" />筛选
           </button>
           <select class="small-select" v-model="sort" aria-label="排序" @change="turn(1)">
             <option value="new">最新发布</option>
@@ -254,11 +332,24 @@ async function submit(apply: boolean) {
           </select>
         </div>
       </div>
+      <div v-if="criteria.length" class="applied-filters">
+        <button
+          v-for="c in criteria"
+          :key="c.key"
+          :aria-label="'移除筛选 ' + c.label"
+          @click="reset(c.key)"
+        >
+          <span>{{ c.label }}</span
+          ><X :size="14" />
+        </button>
+        <button class="link" v-if="criteria.length > 1" @click="reset()">清空筛选</button>
+      </div>
       <div v-if="filter" class="actions pb-5">
         <small>月薪上限</small
         ><button
           v-for="v in [0, 8000, 15000, 25000, 40000]"
           :key="v"
+          :aria-pressed="salary === v"
           :class="['chip', { selected: salary === v }]"
           @click="
             salary = v;
@@ -268,7 +359,9 @@ async function submit(apply: boolean) {
           {{ v ? v / 1000 + 'K 以上' : '薪资不限' }}
         </button>
       </div>
-      <div v-if="loading" class="stack"><Skeleton class="h-28 w-full" v-for="i in 3" :key="i" /></div>
+      <div v-if="loading" class="stack">
+        <Skeleton class="h-28 w-full" v-for="i in 3" :key="i" />
+      </div>
       <div v-else-if="failed || !result.items.length" class="empty">
         <img src="./assets/find.svg" alt="" width="128" />
         <div>
@@ -292,8 +385,15 @@ async function submit(apply: boolean) {
         </button>
       </div>
       <div v-else class="jobs">
-        <RouterLink v-for="j in result.items" :key="j.id" class="job" :to="'/jobs/' + j.id">
-          <span :class="'emblem hue' + (j.id % 6)"><component :is="icons[j.id % 6]" :size="26" /></span>
+        <RouterLink
+          v-for="j in result.items"
+          :key="j.id"
+          class="job"
+          :to="{ path: '/jobs/' + j.id, query: route.query }"
+        >
+          <span :class="'emblem hue' + (j.id % 6)"
+            ><component :is="icons[j.id % 6]" :size="26"
+          /></span>
           <div class="min-w-0 flex-1">
             <div class="row">
               <h3>{{ j.title }}</h3>
@@ -383,38 +483,72 @@ async function submit(apply: boolean) {
       </div>
     </div>
     <p class="box muted">
-      系统先核实硬性条件，再由 DeepSeek 逐项评估并说明依据，系统按岗位权重合计。最终决定由招聘人员作出。
+      系统先核实硬性条件，再由 DeepSeek
+      逐项评估。缺少依据的要求不扣分。部分可评时只显示参考分，全部评完才参与分数排名。
     </p>
+  </Modal>
+  <Modal
+    v-if="opening || detailError"
+    :title="opening ? '正在打开岗位' : '暂时无法打开岗位'"
+    @close="closeJob"
+  >
+    <p role="status" v-if="opening" class="muted with-icon">
+      <LoaderCircle class="animate-spin" />正在读取岗位信息…
+    </p>
+    <template v-else
+      ><p class="muted">{{ detailError }}。岗位可能已暂停或下架。</p>
+      <div class="actions">
+        <Button @click="openJob">重试</Button
+        ><button class="link" @click="closeJob">返回岗位列表</button>
+      </div></template
+    >
   </Modal>
   <Modal
     v-if="job"
     :title="job.title"
     :subtitle="job.company + ' · ' + job.city + ' · ' + money(job) + ' / 月'"
     wide
-    @close="router.push('/')"
+    @close="closeJob"
   >
     <h3>工作内容与任职要求</h3>
     <p class="pre">{{ job.original }}</p>
-    <div class="box stack">
-      <p>
-        必备技能　{{ job.profile.skills || '未设置' }}
-        {{ job.profile.skillsRequired ? '（需逐项核实）' : '' }}
-      </p>
-      <p v-if="job.profile.bonus">加分技能　{{ job.profile.bonus }}</p>
-      <p>学历　{{ job.profile.degree || '不限' }}　·　经验　{{ job.profile.months || 0 }} 个月</p>
-      <p v-if="job.profile.certificate">必需证书　{{ job.profile.certificate }}</p>
-      <p v-if="job.profile.cityRequired">工作地点要求　{{ job.city }}</p>
-    </div>
-    <RouterLink v-if="!store.user" :to="{ path: '/auth', query: { next: route.path } }" class="link"
+    <JobProfile
+      class="box"
+      :profile="{
+        ...job.profile,
+        degree: job.profile.degree || '不限',
+        city: job.profile.cityRequired ? job.city : '',
+        salary: '',
+      }"
+    />
+    <RouterLink
+      v-if="!store.user"
+      :to="{ path: '/auth', query: { next: route.fullPath } }"
+      class="link"
       >登录后选择简历并投递 →</RouterLink
     >
     <template v-else-if="store.user.role === 'CANDIDATE'">
-      <RouterLink v-if="!resumes.length" to="/resumes" class="link">先去确认一份简历 →</RouterLink>
+      <div v-if="job.application" class="box row flex-wrap">
+        <b>投递状态 · {{ labels[job.application.status] }}</b>
+        <RouterLink
+          class="link with-icon"
+          :to="{ path: '/applications', query: { show: job.application.id } }"
+          >查看投递进度<ArrowRight
+        /></RouterLink>
+      </div>
+      <RouterLink
+        v-else-if="!resumes.length"
+        :to="{ path: '/resumes', query: { back: route.fullPath } }"
+        class="link"
+        >先去确认一份简历 →</RouterLink
+      >
       <template v-else
         ><label
           >选择简历<select
             v-model="version"
+            :disabled="!!busy"
             @change="
+              actionError = '';
               report = 0;
               confirm = false;
             "
@@ -424,23 +558,46 @@ async function submit(apply: boolean) {
             </option>
           </select></label
         >
-        <p class="muted text-sm">
-          预览或投递时，DeepSeek
-          会结合岗位与已确认的脱敏简历字段评分。企业可对已投递的资料生成简历评价。
-        </p>
+        <div class="share-check" v-if="selected?.fieldKinds">
+          <div class="row">
+            <strong>本次分享的简历信息</strong
+            ><RouterLink
+              class="link"
+              :to="{ path: '/resumes', query: { edit: version, back: route.fullPath } }"
+              >校对简历</RouterLink
+            >
+          </div>
+          <div class="skills">
+            <span v-for="k in selected.fieldKinds.split(',')" :key="k">{{ k }}</span>
+          </div>
+          <p v-if="missing.length">
+            尚未单独填写{{ missing.join('、') }}。缺少依据的项目不扣分，可能只能生成参考分。
+          </p>
+          <p>DeepSeek 仅分析已确认的脱敏字段。投递后，企业可查看这些字段并生成评价。</p>
+        </div>
+        <p v-if="actionError" class="danger" role="alert">{{ actionError }}</p>
         <div v-if="!confirm" class="actions">
           <Button variant="secondary" :disabled="!!busy" @click="submit(false)">{{
-            busy ? '处理中…' : '预览匹配度'
-          }}</Button><Button :disabled="!!busy" @click="confirm = true">投递岗位<ArrowRight /></Button>
+            busy ? '正在分析匹配度…' : '预览匹配度'
+          }}</Button><Button :disabled="!!busy" @click="confirm = true"
+            >投递岗位<ArrowRight
+          /></Button>
         </div>
         <div v-else class="box stack">
-          <p>将选定的简历版本提交给{{ job.company }}。同一岗位仅可投递一次。</p>
+          <p>
+            将「{{ selected?.title }} · V{{ selected?.version_no }}」提交给{{
+              job.company
+            }}。同一岗位仅可投递一次。
+          </p>
           <div class="actions">
-            <Button variant="secondary" @click="confirm = false">取消</Button
-            ><Button :disabled="!!busy" @click="submit(true)">确认投递</Button>
+            <Button variant="secondary" :disabled="!!busy" @click="confirm = false">取消</Button
+            ><Button :disabled="!!busy" @click="submit(true)">{{
+              busy ? '正在投递…' : '确认投递'
+            }}</Button>
           </div>
         </div>
-        <Report v-if="report" :key="report" :id="report" /></template
+        <div v-if="report" ref="reportRoot" class="preview-result">
+          <Report :key="report" :id="report" /></div></template
     ></template>
   </Modal>
 </template>

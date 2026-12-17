@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { passwordIssue } from './ux';
+import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Eye, EyeOff, ArrowRight } from 'lucide-vue-next';
 import { Input } from '@/components/ui/input';
@@ -19,6 +20,15 @@ const busy = ref(false),
   error = ref(''),
   visible = ref(false);
 const role = ref(route.query.employer ? 'EMPLOYER' : 'CANDIDATE');
+watch(
+  () => route.query.employer,
+  (flag) => {
+    role.value = flag ? 'EMPLOYER' : 'CANDIDATE';
+  },
+);
+const issue = computed(() =>
+  mode.value === 'login' ? '' : passwordIssue(password.value, confirm.value),
+);
 const title = computed(() =>
   mode.value === 'login' ? '登录简遇' : mode.value === 'register' ? '创建账号' : '重置密码',
 );
@@ -29,6 +39,7 @@ function change(which: string) {
 }
 async function submit() {
   if (busy.value) return;
+  if (issue.value) return;
   busy.value = true;
   error.value = '';
   try {
@@ -44,7 +55,10 @@ async function submit() {
       store.changed();
       const next = String(route.query.next || '');
       await router.replace(
-        !result.must_change && /^\/(jobs\/\d+|resumes|applications|account)$/.test(next)
+        !result.must_change &&
+          /^\/(jobs\/\d+|resumes|applications|account|candidates|employer|admin\/(metrics|reviews|models|rules|logs))(\?[^#]*)?$/.test(
+            next,
+          )
           ? next
           : routeHome(result),
       );
@@ -73,7 +87,7 @@ async function submit() {
       </p>
     </div>
     <Recovery v-if="code" :code="code" @done="change('login')" />
-    <form v-else @submit.prevent="submit" class="auth-form stack">
+    <form v-else @input="error = ''" @submit.prevent="submit" class="auth-form stack">
       <h1>{{ title }}</h1>
       <p class="muted text-center">
         {{
@@ -89,6 +103,7 @@ async function submit() {
           type="button"
           v-for="r in ['CANDIDATE', 'EMPLOYER']"
           :key="r"
+          :aria-pressed="role === r"
           :class="{ active: role === r }"
           @click="role = r"
         >
@@ -128,10 +143,18 @@ async function submit() {
       <label v-if="mode !== 'login'"
         >确认密码<Input type="password" v-model="confirm" required autocomplete="new-password"
       /></label>
+      <p v-if="issue && (confirm || password.length >= 12)" class="danger" role="status">
+        {{ issue }}
+      </p>
       <p v-if="error" class="danger" role="alert">{{ error }}</p>
-      <Button :disabled="busy">{{ busy ? '处理中…' : title }} <ArrowRight /></Button>
+      <Button :disabled="busy || !!issue">{{ busy ? '处理中…' : title }} <ArrowRight /></Button>
       <div class="row">
-        <button type="button" class="link" v-if="mode === 'login'" @click="change('password/reset')">
+        <button
+          type="button"
+          class="link"
+          v-if="mode === 'login'"
+          @click="change('password/reset')"
+        >
           忘记密码？
         </button>
         <button type="button" class="link" @click="change(mode === 'login' ? 'register' : 'login')">

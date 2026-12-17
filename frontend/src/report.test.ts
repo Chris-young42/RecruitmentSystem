@@ -21,12 +21,29 @@ describe('匹配报告', () => {
       },
     };
     const rows = breakdown(report);
+    expect(rows.every((r) => r.score === null)).toBe(true);
     expect(rows[0].reason).toMatch(/只算加分技能.*40.74%.*60%/);
     expect(rows[1].reason).toContain('缺少项目字段');
     expect(rows[2].reason).toContain('缺少工作字段');
     expect(rows[3].reason).toContain('缺少岗位、薪资字段');
     report.fieldTypes.push('工作');
     expect(breakdown(report)[2].reason).toContain('起止年月');
+  });
+  it('区分未评、部分已评和权重为零的维度', () => {
+    const rows = breakdown({
+      details: {
+        weights: [60, 40, 0, 0],
+        scores: [0.81, null, null, null],
+        items: [
+          { dimension: 0, value: 0.81 },
+          { dimension: 0, value: null, judgment: '待补充' },
+          { dimension: 1, value: null, judgment: '待核对' },
+        ],
+      },
+    });
+    expect(rows[0]).toMatchObject({ score: 0.81, matched: 1, total: 2 });
+    expect(rows[1]).toMatchObject({ score: null, matched: 0, total: 1, weight: 40 });
+    expect(rows[2]).toMatchObject({ score: null, total: 0, weight: 0 });
   });
   it('从旧报告提取重点，避免混淆 J1 和 J10', () => {
     const details = {

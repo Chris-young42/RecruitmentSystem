@@ -24,7 +24,7 @@ function turn(page: number, size = props.data.size) {
   <div
     role="navigation"
     ref="root"
-    v-if="data.total"
+    v-if="data.total && (data.total > 5 || data.size !== 10)"
     class="pager"
     :aria-label="label + '分页'"
     :aria-busy="busy"

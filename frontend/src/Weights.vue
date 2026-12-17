@@ -3,6 +3,19 @@ import { computed } from 'vue';
 import { names } from './api';
 const w = defineModel<number[]>({ required: true });
 const total = computed(() => w.value.reduce((sum, n) => sum + Number(n), 0));
+function balance() {
+  const sum = total.value;
+  if (!Number.isFinite(sum) || sum <= 0 || w.value.some((n) => n < 0)) {
+    w.value = [35, 25, 20, 20];
+    return;
+  }
+  let last = 0;
+  w.value = w.value.map((n) => {
+    const prev = Math.round(last);
+    last += (Number(n) * 100) / sum;
+    return Math.round(last) - prev;
+  });
+}
 </script>
 <template>
   <div class="weight-strip" aria-hidden="true">
@@ -13,5 +26,19 @@ const total = computed(() => w.value.reduce((sum, n) => sum + Number(n), 0));
       >{{ n }} %<input type="number" min="0" max="100" v-model.number="w[i]" required
     /></label>
   </div>
-  <p :class="total === 100 ? 'muted' : 'danger'">权重合计 {{ total }}% · 合计须为 100%</p>
+  <div class="row flex-wrap">
+    <p role="status" :class="total === 100 ? 'success' : 'danger'">
+      权重合计 {{ total }}%
+      {{
+        total === 100
+          ? ''
+          : total > 100
+            ? '· 超出 ' + (total - 100) + '%'
+            : '· 还差 ' + (100 - total) + '%'
+      }}
+    </p>
+    <button v-if="total !== 100" type="button" class="link" @click="balance">
+      {{ total > 0 && w.every((n) => n >= 0) ? '按比例调整至 100%' : '使用初始权重' }}
+    </button>
+  </div>
 </template>

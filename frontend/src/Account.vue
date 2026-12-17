@@ -1,33 +1,42 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { account, post } from './api'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import Recovery from './Recovery.vue'
+import { passwordIssue } from './ux';
+import { ref, computed } from 'vue';
+import { useRouter } from 'vue-router';
+import { account, post } from './api';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import Recovery from './Recovery.vue';
 const store = account(),
   router = useRouter(),
   current = ref(''),
   password = ref(''),
   confirm = ref(''),
   code = ref(''),
-  rotate = ref(false)
+  rotate = ref(false);
+const issue = computed(() => (rotate.value ? '' : passwordIssue(password.value, confirm.value)));
+const busy = ref(false);
 async function submit() {
-  const result = await post(rotate.value ? '/auth/recovery/rotate' : '/auth/password/change', {
-    current: current.value,
-    password: password.value,
-    confirm: confirm.value,
-  })
-  if (rotate.value) await post('/auth/logout')
-  store.user = null
-  store.changed()
-  code.value = result.recovery
+  if (busy.value || issue.value) return;
+  busy.value = true;
+  try {
+    const result = await post(rotate.value ? '/auth/recovery/rotate' : '/auth/password/change', {
+      current: current.value,
+      password: password.value,
+      confirm: confirm.value,
+    });
+    if (rotate.value) await post('/auth/logout');
+    store.user = null;
+    store.changed();
+    code.value = result.recovery;
+  } finally {
+    busy.value = false;
+  }
 }
 async function logout(all: boolean) {
-  await post(all ? '/auth/logout-all' : '/auth/logout')
-  store.user = null
-  store.changed()
-  router.replace('/auth')
+  await post(all ? '/auth/logout-all' : '/auth/logout');
+  store.user = null;
+  store.changed();
+  router.replace('/auth');
 }
 </script>
 <template>
@@ -41,7 +50,9 @@ async function logout(all: boolean) {
       </p>
       <div v-if="!store.user.must_change" class="seg">
         <button type="button" :class="{ active: !rotate }" @click="rotate = false">修改密码</button
-        ><button type="button" :class="{ active: rotate }" @click="rotate = true">换发恢复码</button>
+        ><button type="button" :class="{ active: rotate }" @click="rotate = true">
+          换发恢复码
+        </button>
       </div>
       <label
         >当前密码<Input v-model="current" type="password" autocomplete="current-password" required
@@ -61,7 +72,10 @@ async function logout(all: boolean) {
             autocomplete="new-password"
             required /></label
       ></template>
-      <Button>{{ rotate ? '换发恢复码' : '保存新密码' }}</Button>
+      <p v-if="issue && (confirm || password.length >= 12)" class="danger" role="status">
+        {{ issue }}
+      </p>
+      <Button :disabled="busy || !!issue">{{ rotate ? '换发恢复码' : '保存新密码' }}</Button>
       <div class="row">
         <button type="button" class="link" @click="logout(false)">退出登录</button
         ><button type="button" v-if="!store.user.must_change" class="link" @click="logout(true)">

@@ -123,7 +123,7 @@ class Pipeline {
   }
 
   boolean canSupplement(long app, String status) {
-    return Set.of("SCORED", "ERROR").contains(status)
+    return Set.of("SCORED", "PARTIAL", "LEGACY", "ERROR").contains(status)
         || ("VERIFY".equals(status)
             && c.count("select count(*) from verification_event where application_id=?", app) == 0);
   }
@@ -190,6 +190,10 @@ where a.status in ('APPLIED','SCREENED','SCHEDULED','PASSED')
     return c.count("select count(*) " + todo(own), own ? "REQUEST" : "REPLY", uid());
   }
 
+  // Keep the original report for audit, but never rank a legacy zero as an assessed score.
+  static final String MATCH_STATUS =
+      "case when m.status='SCORED' and m.score=0 then 'LEGACY' else m.status end";
+
   @GetMapping("/applications")
   @Transactional(readOnly = true)
   Object list(
@@ -202,13 +206,14 @@ where a.status in ('APPLIED','SCREENED','SCHEDULED','PASSED')
     allow(own || is("EMPLOYER"));
     String fields =
         """
-select a.*,v.title,v.version_no,co.name company,m.score,m.status matchStatus,m.model,i.scheduled,i.mode,m.resume_version<>a.resume_version supplemented,
+select a.*,v.title,v.version_no,co.name company,nullif(m.score,0) score,%s matchStatus,m.model,i.scheduled,i.mode,m.resume_version<>a.resume_version supplemented,
 (select max(id) from verification_event where application_id=a.id) verificationSeq,
 (select count(*) from verification_event e where e.application_id=a.id and e.action='REQUEST'
  and not exists (select 1 from verification_event n where n.application_id=a.id and n.item_code=e.item_code and n.id>e.id)) requestCount,
 (select count(*) from verification_event e where e.application_id=a.id and e.action='REPLY'
  and not exists (select 1 from verification_event n where n.application_id=a.id and n.item_code=e.item_code and n.id>e.id)) replyCount
-""";
+"""
+            .formatted(MATCH_STATUS);
     String from =
         """
         from application a join job_version v on a.job_version=v.id join job j on j.id=a.job_id
@@ -217,7 +222,11 @@ select a.*,v.title,v.version_no,co.name company,m.score,m.status matchStatus,m.m
         """
             + scope(own);
     String order =
-        own ? "a.id desc" : "a.job_version desc,m.model,m.status,m.score desc,a.created_at,a.id";
+        own
+            ? "a.id desc"
+            : "a.job_version desc,(m.status='SCORED' and m.score>0) desc,m.model,"
+                + MATCH_STATUS
+                + ",nullif(m.score,0) desc,a.created_at,a.id";
     if (page == null) return c.db.queryForList(fields + from + " order by " + order, uid());
     Pages.clamp(page, size, 0);
     List<Map<String, Object>> jobs = List.of();
@@ -261,7 +270,7 @@ select a.*,v.title,v.version_no,co.name company,m.score,m.status matchStatus,m.m
             fields,
             from,
             order,
-            own ? "a.status" : "m.status",
+            own ? "a.status" : MATCH_STATUS,
             state.strip(),
             args.toArray());
     var tasks =
@@ -354,6 +363,12 @@ select a.*,v.title,v.version_no,co.name company,m.score,m.status matchStatus,m.m
   @GetMapping("/matches/{id}")
   Object detail(@PathVariable long id) {
     var r = match(id);
+    if ("SCORED".equals(r.get("status"))
+        && r.get("score") instanceof Number n
+        && n.doubleValue() == 0) {
+      r.put("score", null);
+      r.put("status", "LEGACY");
+    }
     if (r.get("details") != null) r.put("details", json(val(r, "details")));
     var profile = c.one("select title,profile from job_version where id=?", r.get("job_version"));
     r.put("jobTitle", profile.get("title"));
@@ -384,8 +399,10 @@ select a.*,v.title,v.version_no,co.name company,m.score,m.status matchStatus,m.m
         r.put(
             "previousReports",
             c.db.queryForList(
-                "select id,status,score,created_at from match_report where application_id=? and"
-                    + " id<? order by id desc",
+                "select id,"
+                    + MATCH_STATUS
+                    + " status,nullif(score,0) score,created_at from match_report m where"
+                    + " application_id=? and id<? order by id desc",
                 app,
                 id));
       }

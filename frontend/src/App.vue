@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch, onBeforeUnmount } from 'vue';
+import { computed, ref, watch, onBeforeUnmount, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
 import {
+  CircleCheck,
+  CircleAlert,
+  LoaderCircle,
   Menu,
   X,
   UserRound,
@@ -57,7 +60,30 @@ const links = computed(() =>
           ['投递进度', '/applications'],
         ],
 );
-router.afterEach(() => (tray.value = false));
+const menuToggle = ref<HTMLButtonElement>();
+async function toggleMenu() {
+  tray.value = !tray.value;
+  await nextTick();
+  if (tray.value) document.querySelector<HTMLElement>('#primary-menu a')?.focus();
+}
+function dismiss() {
+  if (!tray.value) return;
+  tray.value = false;
+  menuToggle.value?.focus();
+}
+const routing = ref(false);
+let routeTimer = 0;
+router.beforeEach(() => {
+  window.clearTimeout(routeTimer);
+  routeTimer = window.setTimeout(() => (routing.value = true), 180);
+});
+function finish() {
+  window.clearTimeout(routeTimer);
+  routing.value = false;
+  tray.value = false;
+}
+router.afterEach(finish);
+router.onError(finish);
 const inbox = computed(() =>
   store.user?.role === 'CANDIDATE'
     ? '/applications'
@@ -132,15 +158,30 @@ setInterval(async () => {
 }, 10000);
 </script>
 <template>
-  <header :class="{ scrolled }" @keydown.esc="tray = false">
+  <a class="skip-main" href="#main-content">跳到正文</a>
+  <header
+    :class="{ scrolled }"
+    @keydown.esc="dismiss"
+    @focusout="
+      $event.relatedTarget &&
+      !($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node) &&
+      (tray = false)
+    "
+  >
+    <div v-if="routing" role="status" class="routing">
+      <LoaderCircle class="animate-spin" :size="16" />正在打开…
+    </div>
     <div class="wrap topbar">
       <RouterLink class="brand" :to="routeHome(store.user)" aria-label="简遇首页"
         ><svg width="32" height="32" viewBox="0 0 32 32" fill="none">
-          <path fill="currentColor" d="M5 4h13a9 9 0 0 1 4.1 17L28 28h-8l-9-11h7a4 4 0 1 0 0-8H5z" />
+          <path
+            fill="currentColor"
+            d="M5 4h13a9 9 0 0 1 4.1 17L28 28h-8l-9-11h7a4 4 0 1 0 0-8H5z"
+          />
           <path fill="#0071e3" d="M5 12h6v16H5z" /></svg
         >简遇</RouterLink
       >
-      <nav :class="{ show: tray }" aria-label="主导航">
+      <nav id="primary-menu" :class="{ show: tray }" aria-label="主导航">
         <RouterLink v-for="l in links" :key="l[1]" :to="l[1]" @click="tray = false"
           ><component :is="symbols[l[1]]" :size="16" />{{ l[0]
           }}<span
@@ -162,26 +203,35 @@ setInterval(async () => {
             store.user.username
           }}</span></RouterLink
         >
-        <button class="navtoggle" @click="tray = !tray" aria-label="菜单" :aria-expanded="tray">
-          <X v-if="tray" /><Menu v-else /><span v-if="!tray && store.reviewCount" class="inbox-count">{{
-            store.reviewCount
-          }}</span>
+        <button
+          ref="menuToggle"
+          aria-controls="primary-menu"
+          class="navtoggle"
+          @click="toggleMenu"
+          aria-label="菜单"
+          :aria-expanded="tray"
+        >
+          <X v-if="tray" /><Menu v-else /><span
+            v-if="!tray && store.reviewCount"
+            class="inbox-count"
+            >{{ store.reviewCount }}</span
+          >
         </button>
       </div>
     </div>
   </header>
-  <button
-    v-if="tray"
-    class="menu-shade md:hidden!"
-    aria-label="收起菜单"
-    @click="tray = false"
-  ></button>
-  <main>
+  <button v-if="tray" class="menu-shade md:hidden!" aria-label="收起菜单" @click="dismiss"></button>
+  <main id="main-content" tabindex="-1">
     <RouterView v-slot="{ Component, route }"
       ><component :is="Component" :key="route.path.startsWith('/admin') ? route.path : undefined"
     /></RouterView>
   </main>
-  <div class="toast" :class="{ bad: failure }" v-if="notice" role="status">{{ notice }}</div>
+  <div class="toast" :class="{ bad: failure }" v-if="notice" :role="failure ? 'alert' : 'status'">
+    <CircleAlert v-if="failure" :size="19" /><CircleCheck v-else :size="19" /><span>{{
+      notice
+    }}</span>
+    <button type="button" aria-label="关闭提示" @click="notice = ''"><X :size="16" /></button>
+  </div>
   <Modal v-if="warning && store.user" title="登录即将到期" @close="warning = false"
     ><p>请保存正在编辑的内容。</p>
     <Button
