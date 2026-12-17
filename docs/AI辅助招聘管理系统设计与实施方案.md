@@ -14,7 +14,7 @@
 | 界面设计 | shadcn-vue、Tailwind CSS 4、Lucide Vue Next | 使用 Vue 版 shadcn 组件，统一字体、颜色、圆角、动效及键盘交互，组件源码随项目维护 |
 | 路由与状态 | Vue Router、Pinia、Axios | 按角色组织页面，集中处理登录态、会话到期提醒、请求失败和任务轮询 |
 | 数据可视化 | Apache ECharts | 展示漏斗、分项得分和处理时长趋势。图表与明细表读取同一份后端统计结果 |
-| 后端工程 | JDK 21、Spring Boot 3.5.x、Maven、Spring MVC | 用 Java 实现 REST 接口、AI 调用编排、评分校验和状态流转。一个应用内按领域拆分模块，便于本地调试及事务处理 |
+| 后端工程 | JDK 25、Spring Boot 3.5.x、Maven、Spring MVC | 用 Java 实现 REST 接口、AI 调用编排、评分校验和状态流转。一个应用内按领域拆分模块，便于本地调试及事务处理 |
 | 账户与会话 | Spring Security、Spring Session JDBC、BCrypt、MySQL | 本站用户名注册、密码登录、续期、退出、恢复码重置与角色授权。会话存入 MySQL，浏览器仅持有不透明会话标识 |
 | 数据访问 | MyBatis-Plus、MySQL 8.0.46、Flyway | 常规增删改查使用 Mapper，复杂漏斗指标用显式 SQL，数据库结构和初始字典随迁移脚本管理 |
 | 文档处理 | Apache PDFBox、Apache POI（含 OOXML 与 Scratchpad） | 分别提取文本型 PDF、DOCX 和 DOC 中的文本，保留定位信息供用户回查 |
@@ -26,7 +26,7 @@
 
 ### 首版部署与扩展边界
 
-- **环境**　日常开发可使用 Vite 代理和本地 Java 调试，联调、答辩与正式部署统一使用 Compose。构建阶段使用 Node.js 22、npm、JDK 21 和 Maven，运行时只保留构建产物及其运行环境。
+- **环境**　日常开发可使用 Vite 代理和本地 Java 调试，联调、答辩与正式部署统一使用 Compose。构建阶段使用 Node.js 22、npm、JDK 25 和 Maven，运行时只保留构建产物及其运行环境。
 - **外部依赖**　只有 AI 推理需要访问 DeepSeek 和阿里云百炼。账户功能完全由本站提供，断开公网也可注册、登录、续期和找回密码。前端图标、样式和脚本随应用发布。正式实验记录实际模型、参数、提示词版本和耗时。
 - **首版规模**　按单岗位候选人集合计算相似度。会话、限流计数、后台任务和向量复用 MySQL。先通过压测观察数据库写入和向量查询延迟，首版不部署额外缓存、消息队列或向量数据库。
 
@@ -450,7 +450,7 @@ Spring Security 负责身份认证、接口和方法授权。服务层从当前�
 | 路径 | 职责 |
 |---|---|
 | `frontend/Dockerfile` | 前端独立构建。Node.js 阶段按锁文件安装依赖并运行 Vite 构建，Nginx 阶段仅复制静态产物和站点配置，支持 Vue Router 历史路由回退 |
-| `backend/Dockerfile` | 后端独立构建。Maven 和 JDK 21 阶段测试、打包 JAR，Java 21 运行时阶段以非特权账号启动并提供健康检查 |
+| `backend/Dockerfile` | 后端独立构建。Maven 和 JDK 25 阶段测试、打包 JAR，Java 25 运行时阶段以非特权账号启动并提供健康检查 |
 | [script/build-images.sh](../script/build-images.sh) 和 [script/build-images.ps1](../script/build-images.ps1) | 专用于构建、标记和可选导出两个应用镜像。构建上下文分别限定在 `frontend/` 和 `backend/`，不启动容器、不推送镜像、不读取部署密钥 |
 | `compose.yaml` | 位于仓库根目录，已配置数据库和两个应用服务，只使用 `image` 引用已构建镜像，无需现场编译 |
 | `.env.example` | 记录镜像标签、公开配置和密钥文件路径示例，真实密钥与备份放在仓库外 |

@@ -6,10 +6,12 @@
 |---|---|---|
 | [mysql-8.0.46-linux-amd64.tar](images/mysql-8.0.46-linux-amd64.tar) | `resumei/mysql:8.0.46` | Compose 的数据库服务 |
 | [frontend-bases-linux-amd64.tar](images/frontend-bases-linux-amd64.tar) | `resumei/node:22.23.5-alpine`、`resumei/nginx:1.31.11-alpine` | 前端编译和静态文件服务的基础镜像 |
-| [backend-bases-linux-amd64.tar](images/backend-bases-linux-amd64.tar) | `resumei/maven:3.9-jdk21`、`resumei/java:21-jre` | 后端编译和运行的基础镜像 |
+| [backend-bases-linux-amd64.tar](images/backend-bases-linux-amd64.tar) | `resumei/maven:3.9-jdk25`、`resumei/java:25-jre` | 后端编译和运行的基础镜像 |
 | [resumei-1.2.2.tar](images/resumei-1.2.2.tar) | `resumei/frontend:1.2.2`、`resumei/backend:1.2.2` | 前后端成品镜像 |
 
 **部署成品**只需应用归档、MySQL 归档、`compose.yaml` 与安全生成的部署凭据。**离线编译**还需项目源码、两份基础镜像归档和 [Maven 与 npm 缓存](deps/build-cache-linux-amd64-1.1.0.tar)。所有 tar 文件均已排除在 Git 之外。目标机须预装 Docker Engine 和 Docker Compose，或开启 Linux 容器的 Docker Desktop。以下命令均从仓库根目录执行。
+
+Java 25 离线编译需重新生成 `backend-bases-linux-amd64.tar`，使其包含表中列出的 Java 25 镜像标签。
 
 1.2.2 沿用 1.1.0 离线依赖缓存。升级沿用原有数据库卷、简历卷和密钥。从 1.2.0 或 1.2.1 升级无需新增表或迁移数据。旧报告继续可查，新版评分和企业简历评价使用 DeepSeek。更早版本升级时由 Flyway V2 新增核实记录表，原有投递无须重新提交。核实附件随数据库备份，旧版本镜像无法处理新核实记录。
 
