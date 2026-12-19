@@ -1,4 +1,4 @@
-# 简遇 1.2.4 离线交付与启动
+# 简遇 1.3.0 离线交付与启动
 
 以下镜像已从开发机的 Docker 镜像库导出，目标平台为 Linux amd64。使用项目前缀固定标签，避免导入时改写其他项目的通用标签。镜像归档不包含现有数据库的数据、密码或简历。
 
@@ -7,11 +7,13 @@
 | [mysql-8.0.46-linux-amd64.tar](images/mysql-8.0.46-linux-amd64.tar) | `resumei/mysql:8.0.46` | Compose 的数据库服务 |
 | [frontend-bases-linux-amd64.tar](images/frontend-bases-linux-amd64.tar) | `resumei/node:22.23.5-alpine`、`resumei/nginx:1.31.11-alpine` | 前端编译和静态文件服务的基础镜像 |
 | [backend-bases-linux-amd64.tar](images/backend-bases-linux-amd64.tar) | `resumei/maven:3.9-jdk21`、`resumei/java:21-jre` | 后端编译和运行的基础镜像 |
-| [resumei-1.2.4.tar](images/resumei-1.2.4.tar) | `resumei/frontend:1.2.4`、`resumei/backend:1.2.4` | 前后端成品镜像 |
+| [resumei-1.3.0.tar](images/resumei-1.3.0.tar) | `resumei/frontend:1.3.0`、`resumei/backend:1.3.0` | 前后端成品镜像 |
 
 **部署成品**只需应用归档、MySQL 归档、`compose.yaml` 与安全生成的部署凭据。**离线编译**还需项目源码、两份基础镜像归档和 [Maven 与 npm 缓存](deps/build-cache-linux-amd64-1.1.0.tar)。所有 tar 文件均已排除在 Git 之外。目标机须预装 Docker Engine 和 Docker Compose，或开启 Linux 容器的 Docker Desktop。以下命令均从仓库根目录执行。
 
-1.2.4 沿用 1.1.0 离线依赖缓存。升级沿用原有数据库卷、简历卷和密钥。从 1.2.0 至 1.2.3 升级无需新增表或迁移数据。旧报告继续可查，新版评分和企业简历评价使用 DeepSeek。更早版本升级时由 Flyway V2 新增核实记录表，原有投递无须重新提交。核实附件随数据库备份，旧版本镜像无法处理新核实记录。
+1.3.0 继续使用 1.1.0 的离线依赖缓存，Compose 仍只运行前端、后端和 MySQL 三个服务。升级前先备份数据库、简历卷和原有密钥，确认当前 Compose 项目名和卷名。已有 `.env` 的部署还需将 `IMAGE_TAG` 改为 `1.3.0`。启动时继续使用原有卷和密钥，切勿在升级时使用 `down -v`。
+
+从 1.2.4 升级时，Flyway V3 新增个人岗位收藏表和查询索引，V4 为审核记录补充企业名、岗位名快照列和个人审计查询索引。V5 为异步任务加入独立的领取版本号。迁移不改写历史投递或评分，旧审核记录会标明名称取自当前资料。更早的版本还会执行缺失的前序迁移。升级前后的核对项见[三层架构与验收](../docs/三层架构与验收.md)。
 
 ## 1. 校验并导入
 
@@ -25,7 +27,7 @@ Linux 或 Git Bash 下执行以下命令。示例针对完整交付目录。若�
   docker image load -i mysql-8.0.46-linux-amd64.tar
   docker image load -i frontend-bases-linux-amd64.tar
   docker image load -i backend-bases-linux-amd64.tar
-  docker image load -i resumei-1.2.4.tar
+  docker image load -i resumei-1.3.0.tar
 )
 ```
 
@@ -94,14 +96,14 @@ docker compose ps
 ```sh
 (cd offline/deps && sha256sum -c SHA256SUMS)
 tar -xf offline/deps/build-cache-linux-amd64-1.1.0.tar
-sh script/build-images.sh --tag 1.2.4
+sh script/build-images.sh --tag 1.3.0
 ```
 
 ```powershell
 $expected = (Get-Content offline/deps/SHA256SUMS) -split '  '
 if ((Get-FileHash offline/deps/build-cache-linux-amd64-1.1.0.tar).Hash -ne $expected[0]) { throw 'Checksum mismatch' }
 tar.exe -xf offline/deps/build-cache-linux-amd64-1.1.0.tar
-./script/build-images.ps1 -Tag 1.2.4
+./script/build-images.ps1 -Tag 1.3.0
 ```
 
 构建脚本传入 `--network=none --pull=false`，Dockerfile 分别运行 `npm ci --offline` 和 `mvn -o`，构建容器无需联网。要求 Docker 的本地构建器可见所有基础镜像，文件缺失时先恢复归档。新环境中 Docker Engine、Compose、构建器本身应已装好。两套脚本均可另加归档参数，详见技术文档第 11 节。

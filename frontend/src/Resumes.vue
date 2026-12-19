@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import GettingStarted from './GettingStarted.vue';
 import { fieldError, useEditGuard, missingFields } from './ux';
 import Pager from './Pager.vue';
+import ResumeChecklist from './ResumeChecklist.vue';
+import { fieldKinds } from './worklist';
 import { usePages } from './pages';
 import { ref, onMounted, nextTick, computed, defineAsyncComponent } from 'vue';
 import {
@@ -15,9 +18,7 @@ import {
   CheckCircle2,
   ArrowLeft,
   ArrowRight,
-  ScanText,
   FileCheck2,
-  Send,
   X,
 } from 'lucide-vue-next';
 import { useRoute, useRouter } from 'vue-router';
@@ -130,6 +131,11 @@ function back() {
     router.replace({ path: '/applications', query: { show: target.value.application_id } });
   else if (goBack.value) router.replace(goBack.value);
   else if (mayLeave()) editing.value = undefined;
+}
+async function inspectField(id: number, kind: string) {
+  await edit(id);
+  await nextTick();
+  if (editing.value?.id === id) selectField(kind);
 }
 async function edit(id: number) {
   const data = await api('/resume-versions/' + id);
@@ -286,30 +292,9 @@ function useQuote() {
       </div>
       <p class="muted subtitle">每次确认都会保留一个版本。更新简历不会影响已投递的内容。</p>
       <button class="link" v-if="failed" @click="load()">简历加载失败，重新加载</button>
-      <div class="panel intro-flow" v-else-if="!loading && !result.counts['']">
-        <div class="resume-intro">
-          <img src="./assets/resume.svg" alt="" />
-          <div>
-            <h2>添加你的第一份简历</h2>
-            <p>上传 PDF、Word 或粘贴简历内容，保留原文以便校对。</p>
-            <Button @click="uploading = true"><UploadCloud />上传简历</Button>
-          </div>
-        </div>
-        <div class="steps">
-          <div>
-            <ScanText /><strong>提取经历</strong>
-            <p>用 AI 整理项目、技能与工作经历，也可手动补充。</p>
-          </div>
-          <div>
-            <FileCheck2 /><strong>对照原文校对</strong>
-            <p>预览 PDF，引用原文，确认后保存为可投递版本。</p>
-          </div>
-          <div>
-            <Send /><strong>选择岗位投递</strong>
-            <p>在岗位详情中预览匹配度，再决定是否投递。</p>
-          </div>
-        </div>
-      </div>
+      <GettingStarted topic="resume" v-else-if="!loading && !result.counts['']">
+        <Button @click="uploading = true"><UploadCloud />上传简历</Button>
+      </GettingStarted>
       <div v-else-if="loading && !result.items.length" role="status">正在加载简历…</div>
       <template v-else>
         <div class="tab-row">
@@ -327,7 +312,11 @@ function useQuote() {
             查看全部版本
           </button>
         </div>
-        <div class="panel row flex-wrap file-row" v-for="r in result.items" :key="r.id">
+        <div
+          class="panel row flex-wrap file-row resume-version"
+          v-for="r in result.items"
+          :key="r.id"
+        >
           <div class="actions flex-nowrap!">
             <span class="file-icon" :class="{ pdf: r.fileType === 'pdf' }"
               ><FileText /><b>{{ r.fileType?.toUpperCase() || 'TXT' }}</b></span
@@ -342,6 +331,21 @@ function useQuote() {
                 ><small>{{ time(r.created_at) }}</small>
               </div>
             </div>
+          </div>
+          <div class="version-details">
+            <template v-if="r.confirmed">
+              <small
+                >{{ r.evidenceCount }} 条依据 · {{ fieldKinds(r.fieldKinds).length }} 类信息
+                <span v-if="r.applicationCount"> · 用于 {{ r.applicationCount }} 份初始投递</span>
+              </small>
+              <div v-if="r.fieldKinds" class="version-fields">
+                <span v-for="kind in fieldKinds(r.fieldKinds)" :key="kind">{{ kind }}</span>
+              </div>
+            </template>
+            <template v-else>
+              <b>还需核对简历内容</b>
+              <small>确认要分享的项目、技能等字段后即可投递。</small>
+            </template>
           </div>
           <div class="actions">
             <button
@@ -363,6 +367,12 @@ function useQuote() {
           </div>
         </div>
         <Pager label="简历版本" :data="result" :busy="loading" @change="load" />
+        <ResumeChecklist
+          v-if="result.items.length && !loading"
+          :versions="result.items"
+          :kinds="kinds"
+          @locate="inspectField"
+        />
       </template>
     </template>
     <template v-else>

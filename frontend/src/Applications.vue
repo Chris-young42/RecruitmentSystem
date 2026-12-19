@@ -1,6 +1,10 @@
 <script setup lang="ts">
+import GettingStarted from './GettingStarted.vue';
 import { useMediaQuery } from '@vueuse/core';
 import Timeline from './Timeline.vue';
+import { downloadInterview } from './interviewCalendar';
+import RecruitmentBoard from './RecruitmentBoard.vue';
+import { recruitmentStages } from './worklist';
 import Pager from './Pager.vue';
 import { pageUrl, type PageResult } from './pages';
 import { ref, onMounted, computed, onUnmounted } from 'vue';
@@ -10,6 +14,8 @@ import {
   RefreshCw,
   ChevronRight,
   CalendarDays,
+  CalendarPlus,
+  FileText,
   FileCheck2,
   ClipboardList,
   UserRoundSearch,
@@ -29,10 +35,17 @@ const result = ref<PageResult>({ items: [], total: 0, page: 1, size: 10, counts:
   job = ref(
     employer && /^\d{1,15}$/.test(String(route.query.version)) ? Number(route.query.version) : 0,
   ),
+  stage = ref(''),
   state = ref(''),
   waiting = ref(false);
 const compact = useMediaQuery('(max-width: 979px)');
 const saving = ref(false);
+function exportAppointment() {
+  const item = active.value;
+  if (!item || item.status !== 'SCHEDULED') return;
+  const { id, status, title, company, scheduled, mode } = item;
+  downloadInterview({ id, status, title, company, scheduled, mode }, employer);
+}
 function scrollToTop() {
   const pane = document.querySelector<HTMLElement>('.detail');
   pane?.scrollTo({ top: 0 });
@@ -49,7 +62,10 @@ const next: Record<string, string> = {
   SCHEDULED: 'PASSED',
   PASSED: 'HIRED',
 };
+const applicationStages = [...Object.keys(next), 'HIRED'];
 const jobs = computed<Row[]>(() => result.value.extra.jobs || []);
+const progression = computed(() => recruitmentStages(result.value.extra.progress || {}));
+const currentJob = computed(() => jobs.value.find((item) => item.job_version === job.value));
 const pending = ref(true),
   editingReview = ref(false),
   turning = ref(false),
@@ -69,13 +85,17 @@ async function load(
   focus = 0,
 ) {
   window.clearTimeout(timer);
+  if (focus) {
+    stage.value = '';
+    state.value = '';
+  }
   const requestId = ++seq;
   if (!background) turning.value = true;
   try {
     if (background && (document.hidden || editingReview.value || change.value)) return;
     const path = pageUrl(
       '/applications',
-      { state: state.value, jobVersion: job.value, focus },
+      { stage: stage.value, state: state.value, jobVersion: job.value, focus },
       page,
       size,
     );
@@ -125,15 +145,23 @@ function turn(page: number, size = result.value.size) {
   editingReview.value = false;
   return load(false, page, size);
 }
+function selectStage(key: string) {
+  stage.value = key;
+  return selectState('');
+}
 function selectState(key: string) {
   state.value = key;
   return turn(1);
 }
 onMounted(async () => {
   const id = Number(route.query.show);
-  if (!employer && Number.isSafeInteger(id) && id > 0) {
+  if (Number.isSafeInteger(id) && id > 0) {
     await load(false, 1, result.value.size, id);
-    await router.replace('/applications');
+    await router.replace(
+      employer
+        ? { path: '/candidates', query: { version: job.value || undefined } }
+        : '/applications',
+    );
   } else await load();
 });
 onUnmounted(() => {
@@ -216,20 +244,23 @@ function move(i: number) {
     </p>
     <div v-if="pending" role="status">正在加载投递…</div>
     <button class="link" v-else-if="failed" @click="load()">列表加载失败，重新加载</button>
-    <div class="empty" v-else-if="!result.counts['']">
-      <img src="./assets/find.svg" width="138" alt="" />
-      <h3>暂无投递</h3>
-      <p>
-        {{
-          employer
-            ? '岗位发布后，新收到的简历会按岗位版本归类。'
-            : '选择一份已确认的简历，在岗位详情中完成首次投递。'
-        }}
-      </p>
-      <RouterLink class="link" :to="employer ? '/employer' : '/'"
-        >{{ employer ? '管理岗位' : '寻找岗位' }} →</RouterLink
-      >
-    </div>
+    <GettingStarted
+      v-else-if="!result.counts[''] && !stage"
+      :topic="employer ? 'candidates' : 'applications'"
+    >
+      <Button v-if="employer" as-child
+        ><RouterLink to="/employer"
+          >{{ store.user?.company?.status === 'APPROVED' ? '管理岗位' : '查看企业认证'
+          }}<ChevronRight /></RouterLink
+      ></Button>
+      <template v-else>
+        <Button as-child
+          ><RouterLink to="/">寻找岗位<ChevronRight /></RouterLink
+        ></Button>
+        <RouterLink class="link" to="/resumes">我的简历</RouterLink>
+        <RouterLink class="link" to="/?saved=1">我的收藏</RouterLink>
+      </template>
+    </GettingStarted>
     <div v-else :class="employer ? 'workspace' : 'stack'">
       <button v-if="todo" class="review-alert" @click="jump">
         <FileCheck2 />
@@ -250,9 +281,20 @@ function move(i: number) {
       <aside v-if="employer" class="candidate-tools panel">
         <label
           >岗位版本
-          <select v-model="job" @change="selectState('')">
+          <select v-model="job" @change="selectStage('')">
             <option v-for="j in jobs" :key="j.job_version" :value="j.job_version">
               {{ j.title }} · V{{ j.version_no }}
+            </option>
+          </select></label
+        >
+        <label class="progress-select"
+          >招聘进度<select
+            :value="stage"
+            @change="selectStage(($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">全部进度 · {{ progression.total }}</option>
+            <option v-for="item in progression.items" :key="item.key" :value="item.key">
+              {{ item.label }} · {{ item.count }}
             </option>
           </select></label
         >
@@ -270,7 +312,7 @@ function move(i: number) {
       <div class="panel stack app-list" data-page-top>
         <div class="empty" v-if="!result.items.length">
           暂无符合条件的{{ employer ? '候选人' : '投递'
-          }}<button class="link" @click="selectState('')">查看全部</button>
+          }}<button class="link" @click="selectStage('')">查看全部</button>
         </div>
         <button
           v-for="(a, i) in result.items"
@@ -284,9 +326,11 @@ function move(i: number) {
           @keydown.down.prevent="move(i + 1)"
         >
           <span class="icon"><UserRoundSearch v-if="employer" /><ClipboardList v-else /></span>
-          <div class="flex-1">
+          <div class="flex-1 min-w-0">
             <div class="actions">
-              <h3>{{ employer ? '候选人 #' + a.id : a.title }}</h3>
+              <h3 class="list-title" :title="!employer ? a.title : undefined">
+                {{ employer ? '候选人 #' + a.id : a.title }}
+              </h3>
               <span
                 class="status"
                 :class="{ ok: ['HIRED', 'PASSED', 'SCHEDULED'].includes(a.status) }"
@@ -302,13 +346,37 @@ function move(i: number) {
                 >{{ employer ? '已补充待复核' : '已提交待核实' }} · {{ a.replyCount }}</span
               >
             </p>
-            <p class="muted mt-2">
-              {{ !employer ? a.company + ' · ' : '' }}{{ time(a.created_at) }}
+            <p class="muted mt-2 application-byline">
+              <span v-if="!employer" class="truncate" :title="a.company">{{ a.company }}</span>
+              <time :datetime="a.created_at">{{ time(a.created_at) }}</time>
             </p>
-            <p v-if="a.scheduled && a.status === 'SCHEDULED'" class="with-icon link mt-2">
-              <CalendarDays />{{ a.scheduled.replace('T', ' ') }} · {{ a.mode }}
+            <p
+              v-if="a.scheduled && a.status === 'SCHEDULED'"
+              class="with-icon link mt-2 meeting-byline"
+            >
+              <CalendarDays /><time :datetime="a.scheduled">{{
+                a.scheduled.replace('T', ' ')
+              }}</time
+              ><span class="truncate" :title="a.mode">{{ a.mode }}</span>
             </p>
           </div>
+          <span class="used-resume" v-if="!employer && a.matchingResume">
+            <small class="with-icon"
+              ><FileText :size="14" />匹配简历 · V{{ a.matchingVersion }}</small
+            >
+            <span class="truncate block" :title="a.matchingResume">{{ a.matchingResume }}</span>
+          </span>
+          <span
+            v-if="!employer && (next[a.status] || a.status === 'HIRED')"
+            class="mini-track"
+            aria-hidden="true"
+          >
+            <i
+              v-for="(key, k) in applicationStages"
+              :key="key"
+              :class="{ reached: k <= applicationStages.indexOf(a.status) }"
+            ></i>
+          </span>
           <b class="match-badge" :data-state="a.matchStatus">{{
             a.score > 0 ? a.score + ' 分' : labels[a.matchStatus]
           }}</b><ChevronRight class="chev" :size="17" />
@@ -333,11 +401,36 @@ function move(i: number) {
           <h3>候选人 #{{ active.id }}</h3>
           <button class="link" @click="active = undefined">关闭</button>
         </div>
-        <p v-if="!employer" class="muted">{{ active.company }}</p>
+        <div v-if="!employer" class="muted">
+          <p>{{ active.company }} · 岗位 V{{ active.version_no }}</p>
+          <p class="mt-1" v-if="active.matchingResume">
+            匹配简历 · {{ active.matchingResume }} · V{{ active.matchingVersion }}
+          </p>
+        </div>
         <Timeline :status="active.status" :events="events" />
-        <p v-if="active.scheduled" class="box">
-          面试 · {{ active.scheduled.replace('T', ' ') }} · {{ active.mode }}
-        </p>
+        <section v-if="active.scheduled" class="box meeting-detail">
+          <div>
+            <h4 class="with-icon">
+              <CalendarDays :size="17" />{{
+                active.status === 'SCHEDULED' ? '面试安排' : '历史面试安排'
+              }}
+            </h4>
+            <p>
+              <time :datetime="active.scheduled">{{
+                active.scheduled.replace('T', ' ')
+              }}</time>（北京时间）
+            </p>
+            <p>{{ active.mode }}</p>
+          </div>
+          <Button
+            type="button"
+            class="calendar-export"
+            variant="secondary"
+            v-if="active.status === 'SCHEDULED'"
+            @click="exportAppointment"
+            ><CalendarPlus />下载日历文件</Button
+          >
+        </section>
         <div class="actions" v-if="next[active.status]">
           <template v-if="employer"
             ><Button @click="step(next[active.status])">{{ labels[next[active.status]] }}</Button
@@ -369,11 +462,16 @@ function move(i: number) {
           返回顶部处理投递 ↑
         </button>
       </component>
-      <div v-else-if="employer" class="empty">
-        <FileCheck2 />
-        <h3>选择候选人</h3>
-        <p>查看脱敏画像、匹配依据和流程记录。</p>
-      </div>
+      <RecruitmentBoard
+        v-else-if="employer && !compact && currentJob"
+        :role-name="currentJob.title"
+        :version="currentJob.version_no"
+        :progress="progression"
+        :selected="stage"
+        :first="result.items[0]"
+        @filter="selectStage"
+        @start="open"
+      />
     </div>
     <Modal
       v-if="change && active"

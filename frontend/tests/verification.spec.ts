@@ -24,8 +24,7 @@ async function call(
   const text = await r.text();
   return text ? JSON.parse(text) : null;
 }
-async function setupReview(correction = false) {
-  const prefix = randomBytes(4).toString('hex');
+async function loginAdmin() {
   const a = await request.newContext({ baseURL });
   const admin = { username: 'admin', password: testpw() };
   const me = await call(a, 'auth/login', admin).catch(() =>
@@ -36,6 +35,11 @@ async function setupReview(correction = false) {
     await call(a, 'auth/password/change', { current: admin.password, password, confirm: password });
     await call(a, 'auth/login', { username: 'admin', password });
   }
+  return a;
+}
+async function setupReview(correction = false) {
+  const prefix = randomBytes(4).toString('hex');
+  const a = await loginAdmin();
   async function create(role: string, name: string) {
     const ctx = await request.newContext({ baseURL });
     const data = { username: name + prefix, password: pass, confirm: pass, role };
@@ -508,6 +512,13 @@ test('跨页筛选、岗位排序、审核与待办定位', async ({ browser }) 
   const focused = await call(candidate, 'applications?focus=' + id + '&page=1&size=5');
   expect(focused.page).toBe(3);
   expect(focused.items.at(-1).id).toBe(id);
+  await expect
+    .poll(async () => {
+      const page = await call(candidate, 'applications?page=1&size=20');
+      return page.items.filter((item: any) => item.matchStatus === 'WAITING').length;
+    })
+    .toBe(0);
+
   const user = await browser.newPage({
     storageState: await candidate.storageState(),
     viewport: { width: 390, height: 844 },
@@ -521,4 +532,350 @@ test('跨页筛选、岗位排序、审核与待办定位', async ({ browser }) 
   await call(candidate, 'admin/audits?page=1&size=5', undefined, 'GET', 403);
   await call(candidate, 'jobs?page=1&size=101', undefined, 'GET', 400);
   await call(candidate, 'resumes?page=0', undefined, 'GET', 400);
+});
+
+test('收藏按账号隔离、暂停自动隐藏、简历自查直接定位', async ({ browser }) => {
+  const { hr, candidate, create, admin } = await setupReview();
+  const job = (await call(hr, 'employer/jobs'))[0];
+  const other = (await create('CANDIDATE', 'othercv')).ctx;
+  const url = 'jobs/' + job.id + '/bookmark';
+  const saved = 'jobs?savedOnly=true&page=1&size=5';
+  await call(hr, url, undefined, 'PUT', 403);
+  await call(admin, saved, undefined, 'GET', 403);
+  await call(candidate, url, undefined, 'PUT', 204);
+  await call(candidate, url, undefined, 'PUT', 204);
+  expect((await call(candidate, saved)).total).toBe(1);
+  expect((await call(other, saved)).extra.savedCount).toBe(0);
+  expect((await call(other, 'jobs/' + job.id)).saved).toBe(false);
+  await call(hr, 'jobs/' + job.id + '/transitions', { status: 'PAUSED' });
+  expect((await call(candidate, saved)).total).toBe(0);
+  await call(candidate, url, undefined, 'PUT', 404);
+  await call(hr, 'jobs/' + job.id + '/transitions', { status: 'OPEN' });
+  const p = await browser.newPage({
+    storageState: await candidate.storageState(),
+    viewport: { width: 375, height: 844 },
+  });
+  await p.goto('http://127.0.0.1:18081/');
+  await p.getByRole('button', { name: /我的收藏/ }).click();
+  await expect(p.locator('.job-entry')).toHaveCount(1);
+  await expect(p.locator('.job-entry')).toContainText('已投递');
+  await p.getByRole('button', { name: /取消收藏/ }).click();
+  await expect(p.locator('.empty')).toContainText('暂无在招的收藏岗位');
+  expect((await call(candidate, saved)).total).toBe(0);
+  await p.getByRole('button', { name: '浏览在招岗位' }).click();
+  await expect(p.locator('.job-entry').first()).toBeVisible();
+  await p.goto('http://127.0.0.1:18081/resumes');
+  await p.getByRole('button', { name: '查看岗位', exact: true }).click();
+  await expect(p.locator('.field-list textarea').first()).toBeFocused();
+  await p.getByRole('button', { name: '返回我的简历' }).click();
+  await p.getByRole('button', { name: '补充项目', exact: true }).click();
+  await expect(p.locator('.field-list textarea').last()).toBeFocused();
+  await expect(p.locator('.field-list .box').last().locator('select').first()).toHaveValue('项目');
+  await p.close();
+});
+
+test('招聘待办、按招聘进度与匹配结果组合筛选、面试日程及审核记录', async ({ browser }) => {
+  const { admin, hr, candidate, id, create } = await setupReview();
+  const other = (await create('EMPLOYER', 'hrisolation')).ctx;
+  const summary = await call(hr, 'workspace');
+  expect(summary.screening).toMatchObject({ count: 1, firstId: id });
+  expect((await call(other, 'workspace')).total).toBe(0);
+  await call(admin, 'workspace', undefined, 'GET', 403);
+  const p = await browser.newPage({ storageState: await hr.storageState() });
+  await p.goto('http://127.0.0.1:18081/employer');
+  await p.locator('.work-item.screening').click();
+  await expect(p.locator('.candidate-title')).toContainText('#' + id);
+  await p.locator('.candidate-title').getByRole('button', { name: '关闭' }).click();
+  await p
+    .locator('.board-stages')
+    .getByRole('button', { name: /待初筛/ })
+    .click();
+  await expect(p.getByRole('combobox', { name: '招聘进度', exact: true })).toHaveValue('APPLIED');
+  await p
+    .locator('.candidate-tools')
+    .getByRole('button', { name: /待核实/ })
+    .click();
+  await expect(p.locator('[data-app]')).toHaveCount(1);
+  await p.getByRole('combobox', { name: '招聘进度', exact: true }).selectOption('SCHEDULED');
+  await expect(p.locator('.app-list')).toContainText('暂无符合条件');
+  await p.locator('.app-list').getByRole('button', { name: '查看全部' }).click();
+  await expect(p.locator('[data-app]')).toHaveCount(1);
+  const path = 'applications/' + id + '/transitions';
+  await call(hr, path, { status: 'SCREENED' }, 'POST', 400);
+  await call(hr, path, { revision: 0, status: 'SCREENED' });
+  await call(hr, path, {
+    revision: 1,
+    status: 'SCHEDULED',
+    mode: '线上',
+    scheduled: '2035-09-11T12:00',
+  });
+  const candidateEntry = (await call(candidate, 'applications?page=1')).items[0];
+  expect(candidateEntry.matchingResume).toBeTruthy();
+  expect(candidateEntry.matchingVersion).toBeGreaterThan(0);
+  const employerEntry = (await call(hr, 'applications?page=1')).items[0];
+  expect(employerEntry).not.toHaveProperty('matchingResume');
+  expect(employerEntry).not.toHaveProperty('candidate_id');
+  const work = await call(candidate, 'workspace');
+  expect(work.interviews[0]).toMatchObject({
+    applicationId: id,
+    scheduled: '2035-09-11T12:00',
+    past: false,
+  });
+  expect((await call(other, 'workspace')).interviews).toHaveLength(0);
+  const cv = await browser.newPage({
+    storageState: await candidate.storageState(),
+    viewport: { width: 360, height: 800 },
+  });
+  await cv.goto('http://127.0.0.1:18081/');
+  await cv.locator('.work-date').click();
+  await expect(cv.getByRole('dialog')).toContainText('2035-09-11 12:00');
+  const readyFile = cv.waitForEvent('download');
+  await cv.getByRole('button', { name: '下载日历文件' }).click();
+  const file = await readyFile;
+  expect(file.suggestedFilename()).toBe('interview-' + id + '.ics');
+  expect(readFileSync(await file.path(), 'utf8')).toContain('DTSTART:20350911T040000Z');
+  await call(hr, path, { revision: 2, status: 'PASSED', note: '面试结束' });
+  expect((await call(candidate, 'workspace')).interviews).toHaveLength(0);
+  const audit = 'admin/review-history?kind=job&page=1&size=5';
+  await call(hr, audit, undefined, 'GET', 403);
+  const decisions = await call(admin, audit);
+  expect(decisions.total).toBe(decisions.counts.job);
+  expect(decisions.items.every((r: any) => r.kind === 'job')).toBeTruthy();
+  const a = await browser.newPage({ storageState: await admin.storageState() });
+  await a.goto('http://127.0.0.1:18081/admin/reviews');
+  await a.getByRole('button', { name: '审核记录', exact: true }).click();
+  await a.getByRole('button', { name: /岗位发布/ }).click();
+  await expect(a.locator('.history-entry').first()).toContainText('岗位发布');
+  await a.goto('http://127.0.0.1:18081/admin/rules');
+  await expect(a.locator('.example-total output')).toHaveText('83.50');
+  await a.getByLabel('技能语义示例得分').press('ArrowLeft');
+  await expect(a.locator('.example-total output')).toHaveText('83.15');
+  await Promise.all([p.close(), a.close(), cv.close()]);
+});
+
+test('账户动态限本人查看，换发时退出当前设备且只显示一次新码', async ({ browser }) => {
+  const suffix = randomBytes(5).toString('hex');
+  const [cv, other] = await Promise.all([
+    request.newContext({ baseURL }),
+    request.newContext({ baseURL }),
+  ]);
+  await call(cv, 'me/activity', undefined, 'GET', 401);
+  const credentials = { username: 'me' + suffix, password: pass, confirm: pass, role: 'CANDIDATE' };
+  const initial = await call(cv, 'auth/register', credentials);
+  await call(cv, 'auth/login', credentials);
+  const otherUser = { ...credentials, username: 'other' + suffix };
+  await call(other, 'auth/register', otherUser);
+  await call(other, 'auth/login', otherUser);
+  const p = await browser.newPage({
+    storageState: await cv.storageState(),
+    viewport: { width: 360, height: 800 },
+  });
+  await p.goto('http://127.0.0.1:18081/account');
+  await expect(p.locator('.activity-card li')).toHaveCount(1);
+  await expect(p.locator('.activity-card li')).toContainText('登录');
+  await p.getByRole('button', { name: '换发恢复码', exact: true }).click();
+  await p.getByLabel('当前密码').fill(pass);
+  await p.locator('form button:not([type=button])').last().click();
+  await expect(p.getByText('保存恢复码', { exact: true })).toBeVisible();
+  const next = await p.locator('code').innerText();
+  expect(next.length).toBeGreaterThan(16);
+  expect(next === initial.recovery).toBe(false);
+  await call(cv, 'me', undefined, 'GET', 401);
+  await call(
+    cv,
+    'auth/password/reset',
+    { ...credentials, recovery: initial.recovery },
+    'POST',
+    400,
+  );
+  const fresh = await call(cv, 'auth/password/reset', {
+    ...credentials,
+    recovery: next,
+    password: pass + 'a',
+    confirm: pass + 'a',
+  });
+  expect(Boolean(fresh.recovery)).toBe(true);
+  await call(cv, 'auth/login', { ...credentials, password: pass + 'a' });
+  const recent = await call(cv, 'me/activity');
+  expect(recent.map((event: any) => event.action)).toEqual([
+    '登录',
+    '重置密码',
+    '换发恢复码',
+    '登录',
+  ]);
+  expect(
+    recent.every(
+      (event: any) =>
+        Object.keys(event).sort().join(',') === 'action,occurredAt' &&
+        Number.isFinite(Date.parse(event.occurredAt)),
+    ),
+  ).toBe(true);
+  expect(await call(other, 'me/activity')).toHaveLength(1);
+  await call(cv, 'auth/logout-all', {}, 'POST');
+  await call(cv, 'auth/login', { ...credentials, password: pass + 'a' });
+  const truncated = await call(cv, 'me/activity');
+  expect(truncated).toHaveLength(5);
+  expect(truncated[1].action).toBe('退出全部设备');
+  await Promise.all([cv.dispose(), other.dispose(), p.close()]);
+});
+
+test('企业认证退回后修改原资料，历史记录保留提交时的名称', async ({ browser }) => {
+  const suffix = randomBytes(5).toString('hex');
+  const admin = await loginAdmin();
+  const hr = await request.newContext({ baseURL });
+  const data = { username: 'hr' + suffix, password: pass, confirm: pass, role: 'EMPLOYER' };
+  await call(hr, 'auth/register', data);
+  await call(hr, 'auth/login', data);
+  const address = 'http://127.0.0.1:18081/employer';
+  const original = '原企业名称' + suffix;
+  const updated = '更正后的名称' + suffix;
+  const description = '软件开发与招聘服务';
+  const p = await browser.newPage({
+    storageState: await hr.storageState(),
+    viewport: { width: 390, height: 844 },
+  });
+  await p.goto(address);
+  await p.getByLabel('企业全称').fill(original);
+  await p.getByLabel('企业介绍与认证信息').fill(description);
+  await p.getByRole('button', { name: '提交审核', exact: true }).click();
+  await expect(p.locator('.submitted')).toContainText(original);
+  await p.getByRole('button', { name: '查看审核进度' }).click();
+  await expect(p.getByText('资料仍在审核中，无需重复提交')).toBeVisible();
+  const selected = (await call(admin, 'admin/reviews?kind=company&page=1')).items.find(
+    (item: any) => item.name === original,
+  );
+  expect(selected).toBeTruthy();
+  await call(admin, 'admin/reviews', {
+    id: selected.id,
+    kind: 'company',
+    approve: false,
+    note: '请更正登记名称',
+  });
+  await p.getByRole('button', { name: '查看审核进度' }).click();
+  await expect(p).toHaveURL(/auth/);
+  await p.close();
+  await call(hr, 'me', undefined, 'GET', 401);
+  await call(hr, 'auth/login', data);
+  const correction = await browser.newPage({ storageState: await hr.storageState() });
+  await correction.goto(address);
+  await expect(correction.locator('.return-note')).toContainText('请更正登记名称');
+  await expect(correction.getByLabel('企业介绍与认证信息')).toHaveValue(description);
+  await correction.getByLabel('企业全称').fill(updated);
+  await correction.getByRole('button', { name: '重新提交审核' }).click();
+  await expect(correction.locator('.submitted')).toContainText(updated);
+  await call(admin, 'admin/reviews', { id: selected.id, kind: 'company', approve: true });
+  const history = await call(admin, 'admin/review-history?kind=company&page=1');
+  expect(
+    history.items
+      .filter((r: any) => r.target === selected.id)
+      .map((r: any) => [r.company, r.decision, !!r.legacy]),
+  ).toEqual([
+    [updated, 'APPROVED', false],
+    [original, 'REJECTED', false],
+  ]);
+  await Promise.all([correction.close(), admin.dispose(), hr.dispose()]);
+});
+
+test('权重版本支持载入试算，阻止过期编辑覆盖，历史岗位维持旧权重', async ({ browser }) => {
+  const admin = await loginAdmin();
+  const before = await call(admin, 'admin/rule-versions');
+  const current = before.extra.current;
+  const snapshot = (await call(admin, 'jobs?page=1&size=5')).items[0];
+  const p = await browser.newPage({ storageState: await admin.storageState() });
+  try {
+    await p.goto('http://127.0.0.1:18081/admin/rules');
+    const fields = p.locator('.weight-fields input');
+    const save = p.getByRole('button', { name: '保存新版本' });
+    await expect(fields.first()).toHaveValue(String(current.weights[0]));
+    await fields.first().fill('38');
+    await expect(save).toBeDisabled();
+    await fields.nth(1).fill('22');
+    await expect(save).toBeEnabled();
+    const update = await call(
+      admin,
+      'admin/rule-versions?baseVersion=' + current.id,
+      [36, 24, 20, 20],
+    );
+    await save.click();
+    await expect(p.getByText(/生效版本已更新/)).toBeVisible();
+    await expect(fields.first()).toHaveValue('38');
+    expect((await call(admin, 'rules'))[0]).toBe(36);
+    await save.click();
+    await expect(p.locator('.rule-item').first()).toContainText('38%');
+    const next = await call(admin, 'admin/rule-versions');
+    expect(next.total).toBe(before.total + 2);
+    expect(next.extra.current.id).toBeGreaterThan(update.id);
+    expect(next.items[1].weights).toEqual([36, 24, 20, 20]);
+    await p.locator('.rule-item').nth(1).getByRole('button', { name: '载入试算' }).click();
+    await expect(fields.first()).toHaveValue('36');
+    expect((await call(admin, 'rules'))[0]).toBe(38);
+    await p.getByRole('button', { name: '撤销修改' }).click();
+    await expect(fields.first()).toHaveValue('38');
+    if (snapshot)
+      expect((await call(admin, 'jobs/' + snapshot.id)).weights).toEqual(snapshot.weights);
+  } finally {
+    await call(admin, 'admin/rule-versions', current.weights);
+    await Promise.all([p.close(), admin.dispose()]);
+  }
+});
+
+test('首次使用的操作指引、企业准入与审批输入校验', async ({ browser }) => {
+  const suffix = randomBytes(4).toString('hex');
+  const admin = await loginAdmin();
+  const accounts = await Promise.all(
+    ['CANDIDATE', 'EMPLOYER'].map(async (role) => {
+      const ctx = await request.newContext({ baseURL });
+      const body = { username: role.toLowerCase() + suffix, password: pass, confirm: pass, role };
+      await call(ctx, 'auth/register', body);
+      await call(ctx, 'auth/login', body);
+      const page = await browser.newPage({
+        storageState: await ctx.storageState(),
+        viewport: { width: 360, height: 800 },
+      });
+      return { page, ctx, body };
+    }),
+  );
+  const [cv, hr] = accounts;
+  await cv.page.goto('http://127.0.0.1:18081/applications');
+  await expect(cv.page.locator('.intro-flow')).toContainText('还没有投递记录');
+  await cv.page.locator('.guide-actions').getByRole('link', { name: '我的收藏' }).click();
+  await expect(cv.page.locator('.empty')).toContainText('暂无在招的收藏岗位');
+  await cv.page.goto('http://127.0.0.1:18081/applications');
+  await cv.page.locator('.guide-actions').getByRole('link', { name: '我的简历' }).click();
+  await expect(cv.page.locator('.steps')).toContainText('对照原文校对');
+  await hr.page.goto('http://127.0.0.1:18081/candidates');
+  await hr.page.locator('.guide-actions').getByRole('link', { name: '查看企业认证' }).click();
+  await expect(hr.page.locator('.company-setup')).toBeVisible();
+  expect(await hr.page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+  await call(hr.ctx, 'companies/review-requests', { name: ' ', description: '简介' }, 'POST', 400);
+  const company = { name: '验证' + suffix, description: '测试企业申请' };
+  await call(hr.ctx, 'companies/review-requests', company);
+  const target = (await call(admin, 'admin/reviews')).companies.find(
+    (c: any) => c.name === company.name,
+  ).id;
+  await call(admin, 'admin/reviews', { id: target, kind: 'company', approve: 'true' }, 'POST', 400);
+  await call(
+    admin,
+    'admin/reviews',
+    { id: target, kind: 'company', approve: false, note: ' ' },
+    'POST',
+    400,
+  );
+  await call(admin, 'admin/reviews', { id: target, kind: 'company', approve: true });
+  await call(hr.ctx, 'me', undefined, 'GET', 401);
+  await call(hr.ctx, 'auth/login', hr.body);
+  const vacancy = await browser.newPage({ storageState: await hr.ctx.storageState() });
+  await vacancy.goto('http://127.0.0.1:18081/employer');
+  await vacancy.getByRole('button', { name: '创建岗位', exact: true }).click();
+  await expect(vacancy.getByText('确认并提交审核')).toBeVisible();
+  await call(hr.ctx, 'jobs', { title: '只有岗位名称' }, 'POST', 400);
+  await call(hr.ctx, 'admin/rule-versions', undefined, 'GET', 403);
+  await Promise.all([
+    vacancy.close(),
+    cv.page.close(),
+    hr.page.close(),
+    cv.ctx.dispose(),
+    hr.ctx.dispose(),
+    admin.dispose(),
+  ]);
 });

@@ -16,11 +16,11 @@
 | 数据可视化 | Apache ECharts | 展示漏斗、分项得分和处理时长趋势。图表与明细表读取同一份后端统计结果 |
 | 后端工程 | JDK 21、Spring Boot 3.5.x、Maven、Spring MVC | 用 Java 实现 REST 接口、AI 调用编排、评分校验和状态流转。一个应用内按领域拆分模块，便于本地调试及事务处理 |
 | 账户与会话 | Spring Security、Spring Session JDBC、BCrypt、MySQL | 本站用户名注册、密码登录、续期、退出、恢复码重置与角色授权。会话存入 MySQL，浏览器仅持有不透明会话标识 |
-| 数据访问 | MyBatis-Plus、MySQL 8.0.46、Flyway | 常规增删改查使用 Mapper，复杂漏斗指标用显式 SQL，数据库结构和初始字典随迁移脚本管理 |
+| 数据访问 | MyBatis-Plus、MySQL 8.0.46、Flyway | 仓储层使用 Spring JDBC 参数化查询，默认权重读写使用 MyBatis-Plus Mapper，Flyway 管理数据库结构和初始数据 |
 | 文档处理 | Apache PDFBox、Apache POI（含 OOXML 与 Scratchpad） | 分别提取文本型 PDF、DOCX 和 DOC 中的文本，保留定位信息供用户回查 |
 | 大语言模型 | Spring RestClient 调用 DeepSeek Flash（`deepseek-flash`） | 承担字段抽取、岗位优化建议、逐项评分、简历评价、面试题和统计解读。用 Jackson 和 Jakarta Validation 验证返回结构，业务层复核原文与引用 |
 | 文本向量 | 阿里云百炼 `text-embedding-v4`，首版固定 1024 维 | 将岗位要求与脱敏简历片段转为向量，按版本缓存，Java 计算余弦相似度 |
-| 后台任务 | Spring Scheduling、受限线程池、MySQL 任务表 | 解析、向量计算和报告生成异步执行。任务状态持久化，支持重试和失败查询 |
+| 后台任务 | Spring Scheduling、JDK 虚拟线程与并发限制、MySQL 任务表 | 解析、向量计算和报告生成异步执行。任务状态持久化，支持重试和失败查询 |
 | 文件与部署 | Docker Compose、Nginx、Spring Boot JAR、MySQL 命名卷与简历命名卷 | Nginx 托管静态文件并代理同源 `/api/`，数据库与简历分卷持久化，原件只通过鉴权接口读取 |
 | 测试 | JUnit 5、Spring Boot Test、MockMvc、Vitest、Playwright | 分别覆盖规则和状态机、数据库与权限接口、前端交互以及三端完整流程 |
 
@@ -72,7 +72,9 @@
 <a id="architecture"></a>
 ## 2. 系统架构与开发边界
 
-采用前后端分离的 B/S 架构。首版建议一个 Vue 3 工程按角色划分路由，一个 Spring Boot 应用按业务拆包，后台任务与接口共用业务服务。MySQL 保存结构化数据、任务和索引，原文件放在受控文件目录，数据库只保存文件标识和校验摘要。
+**1.3.0 实现**　控制层 `controller` 接收请求并验证 DTO，业务层 `service` 控制权限、用例、状态流转和事务，数据访问层 `repository` 负责 SQL、Mapper 与简历文件。三个层次编译为同一后端镜像。接口变化、数据范围、升级路径与测试见[三层架构与验收](三层架构与验收.md)。
+
+采用前后端分离的 B/S 架构。Vue 3 工程按角色划分路由，Spring Boot 应用分层后按业务命名组件，后台任务与接口共用业务服务。MySQL 保存结构化数据、任务和索引，原文件放在受控文件目录，数据库只保存文件标识和校验摘要。
 
 ```mermaid
 flowchart TB
@@ -291,6 +293,7 @@ flowchart TB
 |---|---|---|
 | 账户与企业 | `user_account`、`role`、`user_role`、`company`、`company_member`、`job_member` | 规范化用户名唯一、密码哈希、账号状态、授权版本、角色、企业审核状态、企业成员及岗位授权 |
 | 会话与恢复 | `SPRING_SESSION`、`SPRING_SESSION_ATTRIBUTES`、`account_recovery`、`auth_attempt` | JDBC 会话与属性、一次性恢复码摘要和使用时间、按操作与来源统计的限流窗口及过期时间 |
+| 收藏 | `job_bookmark` | 求职者和岗位构成联合主键，暂停或下架后不出现在在招收藏列表 |
 | 岗位 | `job`、`job_version`、`job_requirement`、`rule_version` | 企业、类别、在招状态、当前版本、原文、要求编号、硬条件标记、维度、权重和规则快照 |
 | 简历 | `resume`、`resume_version`、`source_block`、`resume_field`、`evidence`、`field_evidence` | 所有人、文件标识与摘要、文本块、字段路径、来源、页码或段落、字符区间、确认时间 |
 | 画像向量 | `text_embedding` | 来源类型、版本、片段编号、脱敏文本摘要、模型版本、维数、向量。首版按岗位投递范围取数，在 Java 中计算相似度 |
@@ -323,7 +326,7 @@ flowchart TB
 岗位搜索、岗位管理、简历版本、投递及候选人、审核队列、模型调用、审计和反馈使用服务端分页。传入 `page` 和 `size` 后，响应包含 `items`、`total`、`page`、`size`、`counts` 与 `extra`。页码从 1 开始，每页默认 10 条，上限 100，末页为空时返回最后一个有效页。先按数据权限和筛选条件查询，再使用稳定排序和 LIMIT/OFFSET 取页。状态标签的计数覆盖所有页。投递使用 `focus` 定位目标页，日志的 `q` 在全部记录中搜索。未传页码的旧调用保留兼容格式。
 
 
-以下路径统一加 `/api/v1`。异步接口返回 HTTP 202 和 `taskId`，任务完成后提供结果标识。写操作接受幂等键，状态变更同时提交期望状态与行版本。错误响应统一包含业务错误码、可读提示和追踪号。
+以下路径统一加 `/api/v1`。异步接口返回 HTTP 202 和 `taskId`，任务完成后提供结果标识。收藏写入由联合主键防重复，任务按输入和模型配置去重。投递状态变更须提交目标状态和 `revision`。业务异常响应使用 HTTP 状态码和包含 `message`、`trace` 的 JSON，安全过滤器可能直接返回 401 或 403。
 
 | 请求 | 使用方 | 主要输入与结果 |
 |---|---|---|
@@ -332,6 +335,11 @@ flowchart TB
 | `POST /auth/renew`、`POST /auth/logout`、`POST /auth/logout-all` | 已登录用户 | 有效会话续期、当前设备退出、全部设备退出 |
 | `POST /auth/password/change`、`POST /auth/recovery/rotate` | 已登录用户 | 验证当前密码后修改密码或换发恢复码 |
 | `POST /auth/password/reset` | 访客 | 使用用户名、有效恢复码和新密码重置，撤销全部旧会话并换发恢复码 |
+| `GET /me/activity` | 已完成首次改密的登录用户 | 仅本人最近 5 次安全活动，返回操作和时间 |
+| `GET /workspace` | 求职者、企业 | 本人或授权岗位的待办数量、定位入口和至多三场面试 |
+| `PUT /jobs/{id}/bookmark`、`DELETE /jobs/{id}/bookmark` | 求职者 | 收藏和取消收藏，在 `GET /jobs?savedOnly=true&page=1` 查询在招收藏 |
+| `GET /admin/reviews`、`GET /admin/review-history` | 管理员 | 按 `kind` 筛选企业认证或岗位发布，分页查询待审或已审记录 |
+| `GET /admin/rule-versions` | 管理员 | 分页读取权重版本和当前生效配置。保存时用 `baseVersion` 检查并发修改 |
 | `POST /companies/review-requests` | 企业申请人 | 新建或补交企业资料，提交本站管理员审核 |
 | `POST /jobs`、`POST /jobs/{id}/extract` | 企业 | 保存原文，生成岗位画像草稿和表述建议 |
 | `PUT /job-versions/{id}`、`POST /jobs/{id}/transitions` | 企业 | 保存草稿，提交审核、暂停、恢复或下架 |
@@ -468,17 +476,17 @@ Spring Security 负责身份认证、接口和方法授权。服务层从当前�
 **Shell（Linux、macOS 或 Git Bash）**
 
 ```sh
-sh script/build-images.sh --tag 1.2.4 --dry-run
-sh script/build-images.sh --tag 1.2.4
-sh script/build-images.sh --tag 1.2.4 --archive ./resumei-1.2.4.tar
+sh script/build-images.sh --tag 1.3.0 --dry-run
+sh script/build-images.sh --tag 1.3.0
+sh script/build-images.sh --tag 1.3.0 --archive ./resumei-1.3.0.tar
 ```
 
 **PowerShell**
 
 ```powershell
-./script/build-images.ps1 -Tag 1.2.4 -WhatIf
-./script/build-images.ps1 -Tag 1.2.4
-./script/build-images.ps1 -Tag 1.2.4 -Archive ./resumei-1.2.4.tar
+./script/build-images.ps1 -Tag 1.3.0 -WhatIf
+./script/build-images.ps1 -Tag 1.3.0
+./script/build-images.ps1 -Tag 1.3.0 -Archive ./resumei-1.3.0.tar
 ```
 
 任一镜像构建失败即停止，两个镜像都成功后才可导出同一个 tar 包。归档仅包含两个应用镜像。跨机器交付时需匹配目标 CPU 架构，并携带已导出的 MySQL 镜像归档、根目录 Compose 配置和运行时密钥。
@@ -503,7 +511,7 @@ sh script/build-images.sh --tag 1.2.4 --archive ./resumei-1.2.4.tar
 ```sh
 # 跨机器使用 tar 包时执行，同机已有镜像可跳过
 docker image load --input offline/images/mysql-8.0.46-linux-amd64.tar
-docker image load --input offline/images/resumei-1.2.4.tar
+docker image load --input offline/images/resumei-1.3.0.tar
 docker compose config --quiet
 docker compose up -d --no-build --pull never --wait
 docker compose ps

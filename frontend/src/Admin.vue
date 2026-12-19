@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import Pager from './Pager.vue';
+import RuleSettings from './RuleSettings.vue';
 import { usePages } from './pages';
-import { ref, onMounted, onUnmounted, defineAsyncComponent } from 'vue';
+import { ref, computed, onMounted, onUnmounted, defineAsyncComponent } from 'vue';
 import { useRoute } from 'vue-router';
 import { api, post, notify, time, type Row } from './api';
 import { Button } from '@/components/ui/button';
-import { RefreshCw, ShieldCheck } from 'lucide-vue-next';
+import { RefreshCw, ShieldCheck, History, Building2, BriefcaseBusiness } from 'lucide-vue-next';
 import JobProfile from './JobProfile.vue';
 import Models from './Models.vue';
-import Weights from './Weights.vue';
 const Metrics = defineAsyncComponent(() => import('./Metrics.vue'));
 const tab = String(useRoute().params.tab),
   titles: Record<string, string> = {
@@ -26,19 +26,38 @@ const subtitles: Record<string, string> = {
   rules: '配置技能、项目、经历和意向在综合分中的占比。',
 };
 const { result, loading, failed, fetchPage } = usePages();
-const weights = ref<number[]>([]),
-  type = ref('model-calls'),
+const type = ref('model-calls'),
   query = ref(''),
   ready = ref(false);
 const saving = ref('');
+const history = ref(false);
+const decisions = computed<Row[]>(() =>
+  history.value ? result.items : ready.value && !failed.value ? result.extra.recent || [] : [],
+);
+const kind = ref('');
+const reviewTypes = [
+  ['', '全部'],
+  ['company', '企业认证'],
+  ['job', '岗位发布'],
+];
+async function selectReviews(past: boolean, category: string) {
+  history.value = past;
+  kind.value = category;
+  result.items = [];
+  result.total = 0;
+  ready.value = false;
+  await load(1);
+}
 const notes = ref<Record<string, string>>({});
 let searchTimer = 0;
 async function load(page = result.page, size = result.size) {
   clearTimeout(searchTimer);
-  if (tab === 'rules') weights.value = await api('/rules');
-  else if (tab === 'logs' || tab === 'reviews') {
-    const path = tab === 'reviews' ? 'reviews' : type.value;
-    if (!(await fetchPage('/admin/' + path, { q: query.value.trim() }, page, size))) return;
+  if (tab === 'logs' || tab === 'reviews') {
+    const path = tab === 'reviews' ? (history.value ? 'review-history' : 'reviews') : type.value;
+    if (
+      !(await fetchPage('/admin/' + path, { q: query.value.trim(), kind: kind.value }, page, size))
+    )
+      return;
     if (path === 'feedback') {
       for (const row of result.items) notes.value['feedback' + row.id] ??= row.outcome || '';
     }
@@ -76,16 +95,6 @@ async function review(r: Row, approve: boolean) {
     saving.value = '';
   }
 }
-async function policy() {
-  if (saving.value) return;
-  saving.value = 'rules';
-  try {
-    await post('/admin/rule-versions', weights.value);
-  } finally {
-    saving.value = '';
-  }
-  notify('已更新新岗位默认权重');
-}
 async function resolve(r: Row) {
   await api('/admin/feedback/' + r.id, 'put', { outcome: notes.value['feedback' + r.id] });
   notify('已保存处理结果');
@@ -102,47 +111,100 @@ async function resolve(r: Row) {
     <p class="muted subtitle">{{ subtitles[tab] }}</p>
     <Models v-if="tab === 'models'" />
     <Metrics v-else-if="tab === 'metrics'" />
-    <form
-      class="panel stack"
-      v-else-if="tab === 'rules' && weights.length"
-      @submit.prevent="policy"
-    >
-      <p>只对新建岗位生效，已发布岗位和历史报告保留原权重。</p>
-      <Weights v-model="weights" /><Button class="self-start" :disabled="!!saving" type="submit">{{
-        saving ? '正在保存…' : '保存新版本'
-      }}</Button>
-    </form>
+    <RuleSettings v-else-if="tab === 'rules'" />
     <template v-else-if="tab === 'reviews'">
-      <div v-if="!result.items.length && ready && !failed" class="empty">
-        <ShieldCheck />
-        <h3>审核队列已清空</h3>
-        <p>暂无待审企业和岗位</p>
-      </div>
-      <article class="panel stack review-card" v-for="r in result.items" :key="r.kind + r.id">
-        <h3>
-          {{ r.kind === 'company' ? '企业 · ' + r.name : '岗位 · ' + r.title + ' · ' + r.company }}
-        </h3>
-        <p class="pre">{{ r.description || r.original }}</p>
-        <template v-if="r.profile"
-          ><p>{{ r.city }} · {{ r.low }}–{{ r.high }} 元/月 · {{ r.category }}</p>
-          <JobProfile class="box" :profile="r.profile" :weights="r.weights"
-        /></template>
-        <input
-          :id="'note-' + r.kind + r.id"
-          aria-label="审核意见"
-          v-model="notes[r.kind + r.id]"
-          placeholder="审核意见，退回时必填"
-          maxlength="500"
-        />
-        <div class="actions">
-          <Button :disabled="!!saving" @click="review(r, true)">{{
-            saving === r.kind + r.id ? '正在保存…' : '审核通过'
-          }}</Button><Button variant="secondary" :disabled="!!saving" @click="review(r, false)"
-            >退回修改</Button
-          >
+      <div class="review-controls">
+        <div class="review-switch" role="group" aria-label="审核视图">
+          <button :disabled="!!saving" :aria-pressed="!history" @click="selectReviews(false, '')">
+            <ShieldCheck :size="16" />待审核
+          </button>
+          <button :disabled="!!saving" :aria-pressed="history" @click="selectReviews(true, '')">
+            <History :size="16" />审核记录
+          </button>
         </div>
-      </article></template
-    >
+        <div class="tab-row" role="group" aria-label="审核类别">
+          <button
+            v-for="[value, label] in reviewTypes"
+            :key="value"
+            :disabled="!!saving"
+            :aria-pressed="kind === value"
+            @click="selectReviews(history, value)"
+          >
+            {{ label }} <span v-if="ready">{{ result.counts[value] || 0 }}</span>
+          </button>
+        </div>
+      </div>
+      <div v-if="!result.items.length && ready && !failed" class="empty">
+        <History v-if="history" /><ShieldCheck v-else />
+        <h3>{{ history ? '暂无审核记录' : kind ? '该类别暂无待审资料' : '审核队列已清空' }}</h3>
+        <p>
+          {{
+            history
+              ? '处理后的审核结果与意见会保留在这里。'
+              : '新的认证资料或岗位版本提交后会出现在这里。'
+          }}
+        </p>
+        <button class="link" @click="selectReviews(kind ? history : !history, '')">
+          {{ kind ? '查看全部类别' : history ? '返回待审核' : '查看审核记录' }} →
+        </button>
+      </div>
+      <section v-if="decisions.length" class="panel review-history">
+        <h3 v-if="!history" class="pt-5 with-icon"><History :size="18" />最近处理</h3>
+        <article class="history-entry" v-for="record in decisions" :key="record.id">
+          <span class="icon"
+            ><Building2 v-if="record.kind === 'company'" :size="19" /><BriefcaseBusiness
+              v-else
+              :size="19"
+          /></span>
+          <div class="history-content">
+            <h3>
+              {{
+                record.kind === 'company'
+                  ? record.company
+                  : record.title + ' · V' + record.version_no
+              }}
+            </h3>
+            <small
+              >{{ record.kind === 'company' ? '企业认证' : '岗位发布 · ' + record.company }} ·
+              {{ time(record.created_at) }} · 审核人 #{{ record.actor
+              }}{{ record.legacy ? ' · 名称取自当前资料' : '' }}</small
+            >
+            <p v-if="record.note" class="pre">{{ record.note }}</p>
+          </div>
+          <span class="status" :class="{ ok: record.decision === 'APPROVED' }">{{
+            record.decision === 'APPROVED' ? '已通过' : '已退回'
+          }}</span>
+        </article>
+      </section>
+      <template v-if="!history">
+        <article class="panel stack review-card" v-for="r in result.items" :key="r.kind + r.id">
+          <h3>
+            {{
+              r.kind === 'company' ? '企业 · ' + r.name : '岗位 · ' + r.title + ' · ' + r.company
+            }}
+          </h3>
+          <p class="pre">{{ r.description || r.original }}</p>
+          <template v-if="r.profile"
+            ><p>{{ r.city }} · {{ r.low }}–{{ r.high }} 元/月 · {{ r.category }}</p>
+            <JobProfile class="box" :profile="r.profile" :weights="r.weights"
+          /></template>
+          <input
+            :id="'note-' + r.kind + r.id"
+            aria-label="审核意见"
+            v-model="notes[r.kind + r.id]"
+            placeholder="审核意见，退回时必填"
+            maxlength="500"
+          />
+          <div class="actions">
+            <Button :disabled="!!saving" @click="review(r, true)">{{
+              saving === r.kind + r.id ? '正在保存…' : '审核通过'
+            }}</Button><Button variant="secondary" :disabled="!!saving" @click="review(r, false)"
+              >退回修改</Button
+            >
+          </div>
+        </article>
+      </template>
+    </template>
     <template v-else-if="tab === 'logs'">
       <div class="grid md:grid-cols-[200px_1fr] gap-3">
         <select v-model="type" @change="changeType" aria-label="记录类型">

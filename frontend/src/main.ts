@@ -7,6 +7,7 @@ import Home from './Home.vue';
 import './style.css';
 import './surfaces.css';
 import './interaction.css';
+import './worklist.css';
 
 const router = createRouter({
   history: createWebHistory(),

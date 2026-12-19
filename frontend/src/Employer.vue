@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import GettingStarted from './GettingStarted.vue';
+import CompanySetup from './CompanySetup.vue';
 import Pager from './Pager.vue';
+import WorkOverview from './WorkOverview.vue';
 import { usePages } from './pages';
 import { useEditGuard } from './ux';
 import JobProfile from './JobProfile.vue';
@@ -11,7 +14,7 @@ import StageFilter from './StageFilter.vue';
 import Weights from './Weights.vue';
 import Modal from './Modal.vue';
 const store = account(),
-  company = ref<Row>(store.user?.company || {}),
+  company = computed<Row>(() => store.user?.company || {}),
   editing = ref<Row>(),
   suggested = ref<Row>(),
   closing = ref<Row>(),
@@ -41,18 +44,6 @@ const { result, loading, failed, fetchPage } = usePages();
 async function selectState(status: string) {
   filter.value = status;
   await load(1);
-}
-async function request() {
-  if (busy.value) return;
-  busy.value = true;
-  try {
-    await post('/companies/review-requests', company.value);
-    await store.sync();
-    company.value = store.user?.company || {};
-    notify('企业资料已提交审核');
-  } finally {
-    busy.value = false;
-  }
 }
 async function load(page = result.page, size = result.size) {
   if (company.value.status === 'APPROVED')
@@ -128,33 +119,14 @@ function adopt() {
 </script>
 <template>
   <section class="wrap page stack" data-page-top>
-    <template v-if="company.status !== 'APPROVED'">
-      <form class="panel stack narrow" @submit.prevent="request">
-        <span class="icon"><Building2 /></span>
-        <h1>企业认证</h1>
-        <p v-if="company.status === 'PENDING'">资料已提交，审核通过后请重新登录。</p>
-        <template v-else
-          ><p class="muted">
-            {{ company.note || '提交企业资料，审核通过后可发布岗位和查看候选人。' }}
-          </p>
-          <label>企业全称<input v-model="company.name" required maxlength="120" /></label>
-          <label
-            >企业介绍与认证信息<textarea
-              v-model="company.description"
-              required
-              maxlength="2000"
-              rows="6"
-            /></label
-          ><Button :disabled="busy">{{ busy ? '正在提交…' : '提交审核' }}</Button></template
-        >
-      </form></template
-    >
+    <CompanySetup v-if="company.status !== 'APPROVED'" @approved="load()" />
     <template v-else-if="!editing">
       <div class="row">
         <h1>岗位管理</h1>
         <Button @click="open()"><Plus />新建岗位</Button>
       </div>
       <p class="muted subtitle with-icon"><Building2 />{{ company.name }}</p>
+      <WorkOverview v-if="result.counts['']" />
       <StageFilter
         v-if="result.counts['']"
         :model-value="filter"
@@ -164,12 +136,9 @@ function adopt() {
       />
       <button class="link" v-if="failed" @click="load()">岗位加载失败，重新加载</button>
       <p v-else-if="loading && !result.items.length" role="status">正在加载岗位…</p>
-      <div class="empty" v-else-if="!result.counts['']">
-        <img src="./assets/find.svg" width="130" alt="" />
-        <h3>创建第一份岗位画像</h3>
-        <p>填写岗位职责和要求，用 AI 提取技能并核对权重。通过审核后即可接收投递。</p>
+      <GettingStarted v-else-if="!result.counts['']" topic="vacancy">
         <Button @click="open()"><Plus />创建岗位</Button>
-      </div>
+      </GettingStarted>
       <div class="empty" v-else-if="!result.items.length">
         暂无{{ labels[filter] }}的岗位<button class="link" @click="selectState('')">
           查看全部岗位
@@ -192,7 +161,16 @@ function adopt() {
             </div>
           </div>
         </div>
-        <p v-if="j.note" class="muted">{{ j.note }}</p>
+        <div v-if="j.applicationCount" class="job-summary">
+          <span v-if="j.draft">上一版</span>
+          <span
+            >待初筛 <b>{{ j.screeningCount }}</b></span
+          >
+          <span
+            >已约面 <b>{{ j.scheduledCount }}</b></span
+          >
+        </div>
+        <p v-if="j.note" class="muted">审核意见 · {{ j.note }}</p>
         <div
           class="actions"
           v-if="j.applicationCount || (j.state !== 'PENDING' && j.status !== 'CLOSED')"

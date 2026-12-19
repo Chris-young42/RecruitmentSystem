@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import JobProfile from './JobProfile.vue';
+import WorkOverview from './WorkOverview.vue';
 import Pager from './Pager.vue';
 import { usePages } from './pages';
 import { ref, watch, computed, onBeforeUnmount, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   X,
+  Bookmark,
+  CheckCircle2,
   LoaderCircle,
   Search,
   MapPin,
@@ -54,6 +57,36 @@ const directions = ref<string[]>([]);
 const examples = ['前端开发', '后端开发', '产品经理', 'UI 设计', '数据分析'];
 const candidate = computed(() => !store.user || store.user.role === 'CANDIDATE');
 const filtered = ref(false);
+const signedCandidate = computed(() => store.user?.role === 'CANDIDATE');
+const savedOnly = ref(false);
+const savingBookmark = ref<number>();
+function toggleSavedOnly() {
+  savedOnly.value = !savedOnly.value;
+  turn(1);
+}
+async function toggleBookmark(item: Row) {
+  if (savingBookmark.value || !signedCandidate.value) return;
+  const { id } = item;
+  const saved = !item.saved;
+  savingBookmark.value = id;
+  try {
+    await api('/jobs/' + id + '/bookmark', saved ? 'put' : 'delete');
+    if (job.value && job.value.id === id) job.value.saved = saved;
+    const listed = result.items.find((row) => row.id === id);
+    if (listed) listed.saved = saved;
+    notify(saved ? '已收藏，可在「我的收藏」中查看' : '已取消收藏');
+    result.extra.savedCount = Math.max(0, Number(result.extra.savedCount || 0) + (saved ? 1 : -1));
+    if (savedOnly.value || loading.value) {
+      const typed = q.value;
+      await refresh();
+      if (q.value === submitted.value) q.value = typed;
+    }
+  } catch (e) {
+    notify(problem(e), true);
+  } finally {
+    savingBookmark.value = undefined;
+  }
+}
 const guide = ref(false);
 const tips = [
   { icon: FileCheck2, title: '准备简历', note: '上传并核对原文', path: '/resumes' },
@@ -96,6 +129,7 @@ function turn(page: number, size = result.size) {
     q: submitted.value || undefined,
     city: city.value || undefined,
     salary: salary.value || undefined,
+    saved: savedOnly.value ? '1' : undefined,
     sort: sort.value === 'new' ? undefined : sort.value,
     page: page === 1 ? undefined : page,
     size: size === 10 ? undefined : size,
@@ -113,6 +147,7 @@ async function refresh() {
   salary.value = [8000, 15000, 25000, 40000].includes(Number(fromQuery('salary')))
     ? Number(fromQuery('salary'))
     : 0;
+  savedOnly.value = signedCandidate.value && fromQuery('saved') === '1';
   sort.value = fromQuery('sort') === 'pay' ? 'pay' : 'new';
   const n = Number(fromQuery('page')),
     limit = Number(fromQuery('size'));
@@ -121,7 +156,13 @@ async function refresh() {
     if (
       !(await fetchPage(
         '/jobs',
-        { q: submitted.value, city: city.value, salary: salary.value, sort: sort.value },
+        {
+          q: submitted.value,
+          city: city.value,
+          salary: salary.value,
+          sort: sort.value,
+          savedOnly: savedOnly.value ? 1 : '',
+        },
         Number.isInteger(n) && n > 0 && n < 2147483647 ? n : 1,
         [5, 10, 20, 50].includes(limit) ? limit : 10,
       ))
@@ -130,6 +171,12 @@ async function refresh() {
     cities.value = result.extra.cities || [];
     if (city.value && !cities.value.includes(city.value)) cities.value.unshift(city.value);
     directions.value = result.extra.directions || [];
+    if (fromQuery('page') && result.page !== n) {
+      await router.replace({
+        path: route.path,
+        query: { ...route.query, page: result.page === 1 ? undefined : result.page },
+      });
+    }
   } catch {
     /* inline retry */
   }
@@ -310,13 +357,27 @@ async function submit(apply: boolean) {
       </div>
     </div>
   </section>
-  <div class="wrap listing" data-page-top>
+  <div class="wrap listing" :class="{ 'searching-jobs': filtered || savedOnly }" data-page-top>
     <section>
-      <div class="row heading">
-        <h2>
-          {{ filtered ? '搜索结果' : '在招岗位' }}
-          <small v-if="!loading && !failed">{{ result.total }}</small>
-        </h2>
+      <div class="row heading" :class="{ 'personal-heading': signedCandidate }">
+        <div class="listing-title">
+          <h2>
+            {{ savedOnly ? '收藏的岗位' : filtered ? '搜索结果' : '在招岗位' }}
+            <small v-if="!loading && !failed">{{ result.total }}</small>
+          </h2>
+          <button
+            v-if="signedCandidate"
+            class="bookmark-filter with-icon"
+            @click="toggleSavedOnly"
+            :aria-pressed="savedOnly"
+          >
+            <Bookmark :size="16" :fill="savedOnly ? 'currentColor' : 'none'" />
+            {{ savedOnly ? '返回全部' : '我的收藏'
+            }}<span v-if="!savedOnly && result.extra.savedCount">{{
+              result.extra.savedCount
+            }}</span>
+          </button>
+        </div>
         <div class="flex gap-4 items-center">
           <button
             class="with-icon filter-btn"
@@ -327,7 +388,7 @@ async function submit(apply: boolean) {
             <SlidersHorizontal :size="16" />筛选
           </button>
           <select class="small-select" v-model="sort" aria-label="排序" @change="turn(1)">
-            <option value="new">最新发布</option>
+            <option value="new">{{ savedOnly ? '最近收藏' : '最新发布' }}</option>
             <option value="pay">薪资优先</option>
           </select>
         </div>
@@ -339,8 +400,7 @@ async function submit(apply: boolean) {
           :aria-label="'移除筛选 ' + c.label"
           @click="reset(c.key)"
         >
-          <span>{{ c.label }}</span
-          ><X :size="14" />
+          <span>{{ c.label }}</span><X :size="14" />
         </button>
         <button class="link" v-if="criteria.length > 1" @click="reset()">清空筛选</button>
       </div>
@@ -366,7 +426,15 @@ async function submit(apply: boolean) {
         <img src="./assets/find.svg" alt="" width="128" />
         <div>
           <h3>
-            {{ failed ? '暂时无法加载岗位' : filtered ? '没有找到符合条件的岗位' : '暂无在招岗位' }}
+            {{
+              failed
+                ? '暂时无法加载岗位'
+                : filtered
+                  ? '没有找到符合条件的岗位'
+                  : savedOnly
+                    ? '暂无在招的收藏岗位'
+                    : '暂无在招岗位'
+            }}
           </h3>
           <p>
             {{
@@ -374,53 +442,76 @@ async function submit(apply: boolean) {
                 ? '请检查网络连接，然后重试。'
                 : filtered
                   ? '可以换个关键词，或放宽城市和薪资条件。'
-                  : candidate
-                    ? '新岗位发布后会出现在这里。你可以先准备好简历。'
-                    : '通过审核并发布的岗位会显示在这里。'
+                  : savedOnly
+                    ? '在岗位旁点收藏，方便下次继续查看。已暂停或下架的岗位会自动隐藏。'
+                    : candidate
+                      ? '新岗位发布后会出现在这里。你可以先准备好简历。'
+                      : '通过审核并发布的岗位会显示在这里。'
             }}
           </p>
         </div>
-        <button class="link with-icon" @click="failed || !filtered ? search() : reset()">
+        <button
+          v-if="savedOnly && !failed && !filtered"
+          class="link with-icon"
+          @click="toggleSavedOnly"
+        >
+          浏览在招岗位<ArrowRight />
+        </button>
+        <button v-else class="link with-icon" @click="failed || !filtered ? search() : reset()">
           <RefreshCw />{{ failed ? '重新加载' : filtered ? '清空筛选，查看全部' : '刷新岗位' }}
         </button>
       </div>
       <div v-else class="jobs">
-        <RouterLink
-          v-for="j in result.items"
-          :key="j.id"
-          class="job"
-          :to="{ path: '/jobs/' + j.id, query: route.query }"
-        >
-          <span :class="'emblem hue' + (j.id % 6)"
-            ><component :is="icons[j.id % 6]" :size="26"
-          /></span>
-          <div class="min-w-0 flex-1">
-            <div class="row">
-              <h3>{{ j.title }}</h3>
-              <strong>{{ money(j) }}</strong>
+        <article class="job-entry" v-for="j in result.items" :key="j.id">
+          <RouterLink class="job" :to="{ path: '/jobs/' + j.id, query: route.query }">
+            <span :class="'emblem hue' + (j.id % 6)"
+              ><component :is="icons[j.id % 6]" :size="26"
+            /></span>
+            <div class="min-w-0 flex-1">
+              <div class="row">
+                <h3 class="list-title" :title="j.title">{{ j.title }}</h3>
+                <strong>{{ money(j) }}</strong>
+              </div>
+              <p class="muted mt-1" :class="{ 'has-bookmark': signedCandidate }">
+                <span class="truncate" :title="j.company">{{ j.company }}</span>
+                <span v-if="j.applicationId" class="applied-mark"
+                  ><CheckCircle2 :size="13" />已投递</span
+                >
+              </p>
+              <div class="meta">
+                <span class="truncate" :title="j.city">{{ j.city }}</span><span>{{
+                  j.profile.months
+                    ? Math.round((j.profile.months / 12) * 10) / 10 + ' 年经验'
+                    : '经验不限'
+                }}</span
+                ><span>{{ j.profile.degree || '学历不限' }}</span>
+              </div>
+              <div class="skills" v-if="j.profile.skills">
+                <span
+                  v-for="(skill, k) in String(j.profile.skills)
+                    .split(/[,，、；;]/)
+                    .filter(Boolean)
+                    .slice(0, 4)"
+                  :key="k"
+                  >{{ skill }}</span
+                >
+              </div>
             </div>
-            <p class="muted mt-1">{{ j.company }}</p>
-            <div class="meta">
-              <span>{{ j.city }}</span><span>{{
-                j.profile.months
-                  ? Math.round((j.profile.months / 12) * 10) / 10 + ' 年经验'
-                  : '经验不限'
-              }}</span
-              ><span>{{ j.profile.degree || '学历不限' }}</span>
-            </div>
-            <div class="skills" v-if="j.profile.skills">
-              <span
-                v-for="(skill, k) in String(j.profile.skills)
-                  .split(/[,，、；;]/)
-                  .filter(Boolean)
-                  .slice(0, 4)"
-                :key="k"
-                >{{ skill }}</span
-              >
-            </div>
-          </div>
-          <ChevronRight class="chev" :size="19" />
-        </RouterLink>
+            <ChevronRight v-if="!signedCandidate" class="chev" :size="19" />
+          </RouterLink>
+          <button
+            v-if="signedCandidate"
+            :disabled="!!savingBookmark"
+            :aria-pressed="!!j.saved"
+            class="bookmark-toggle"
+            @click="toggleBookmark(j)"
+            :title="j.saved ? '取消收藏' : '收藏岗位'"
+            :aria-label="(j.saved ? '取消收藏' : '收藏岗位') + ' · ' + j.title"
+          >
+            <LoaderCircle v-if="savingBookmark === j.id" class="animate-spin" :size="18" />
+            <Bookmark v-else :size="19" :fill="j.saved ? 'currentColor' : 'none'" />
+          </button>
+        </article>
       </div>
       <Pager v-if="!failed" label="在招岗位" :data="result" :busy="loading" @change="turn" />
       <div v-if="candidate" class="quick-path">
@@ -440,6 +531,7 @@ async function submit(apply: boolean) {
       </div>
     </section>
     <aside v-if="candidate" class="stack side-tools">
+      <WorkOverview v-if="signedCandidate" />
       <RouterLink class="aside" to="/resumes">
         <img src="./assets/resume.svg" alt="" />
         <span class="with-icon"><Sparkles />AI 简历助手</span>
@@ -510,7 +602,21 @@ async function submit(apply: boolean) {
     wide
     @close="closeJob"
   >
-    <h3>工作内容与任职要求</h3>
+    <div class="row flex-wrap">
+      <h3>工作内容与任职要求</h3>
+      <button
+        v-if="signedCandidate"
+        type="button"
+        class="bookmark-filter with-icon"
+        @click="toggleBookmark(job)"
+        :disabled="!!savingBookmark"
+        :aria-pressed="!!job.saved"
+      >
+        <Bookmark :size="16" :fill="job.saved ? 'currentColor' : 'none'" />{{
+          job.saved ? '已收藏' : '收藏岗位'
+        }}
+      </button>
+    </div>
     <p class="pre">{{ job.original }}</p>
     <JobProfile
       class="box"
