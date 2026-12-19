@@ -1,5 +1,7 @@
 # 简遇 1.3.0 离线交付与启动
 
+只有 GitHub 源码、没有下表中的 tar 文件时，请先按[项目启动与部署手册](../docs/项目启动与部署手册.md)准备镜像与构建缓存。下文的校验清单仅适用于配套的原始归档。
+
 以下镜像已从开发机的 Docker 镜像库导出，目标平台为 Linux amd64。使用项目前缀固定标签，避免导入时改写其他项目的通用标签。镜像归档不包含现有数据库的数据、密码或简历。
 
 | 归档 | 导入后的镜像 | 用途 |
@@ -47,19 +49,20 @@ foreach ($line in Get-Content offline/images/SHA256SUMS) {
 
 只对新数据库生成一次。保存好四个文件，`admin_password` 仅用于首次初始化管理员，`data_key` 用于加密业务数据和 AI 密钥，重新部署时沿用原密码，已有数据卷的密码不会因为替换文件而自动变更。默认密码目录为 `offline/secrets/`，可通过 `RESUMEI_SECRETS_DIR` 指向仓库外的私有目录。
 
-Linux 或 Git Bash 下可从系统随机源生成。
+推荐按[初始化凭据](../docs/项目启动与部署手册.md#4-初始化凭据)使用本地 MySQL 镜像生成。若要在 Linux 上直接从系统随机源生成，也可使用下面的命令。请使用新建的私有目录。目录权限限制宿主机访问，单独挂载的文件允许后端容器内的 UID 10001 读取。
 
 ```sh
 (
   set -eu
   umask 077
   dir=${RESUMEI_SECRETS_DIR:-offline/secrets}
-  mkdir -p "$dir"
+  mkdir -p "$(dirname "$dir")"
+  mkdir -m 700 "$dir"
   set -C
   for name in mysql_root_password mysql_password admin_password data_key; do
-    [ ! -e "$dir/$name" ] || continue
     od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$dir/$name"
     [ "$(wc -c < "$dir/$name")" -eq 64 ]
+    chmod 444 "$dir/$name"
   done
 )
 ```
@@ -79,13 +82,15 @@ foreach ($name in 'mysql_root_password','mysql_password','admin_password','data_
 
 ## 3. 禁止拉取镜像并启动
 
+新环境使用固定的 Compose 项目名 `resumei`。已有部署先用 `docker compose ls` 核对原项目名，后续命令的 `-p` 参数请沿用原值。
+
 ```sh
-docker compose config --quiet
-docker compose up -d --no-build --pull never --wait
-docker compose ps
+docker compose -p resumei config --quiet
+docker compose -p resumei up -d --wait --no-build --pull never
+docker compose -p resumei ps
 ```
 
-服务通过实际 SQL 查询检查健康状态。数据库仅加入内部网络 `database`，不向宿主机发布端口。后端接入该网络后连接 `db:3306/resumei`，使用账号 `resumei` 和 `mysql_password`。日常停止可用 `docker compose down`，保留数据卷和密码文件。数据库的备份与恢复需另外安排。
+服务通过实际 SQL 查询检查健康状态。数据库仅加入内部网络 `database`，不向宿主机发布端口。后端接入该网络后连接 `db:3306/resumei`，使用账号 `resumei` 和 `mysql_password`。日常停止可用 `docker compose -p resumei stop`，保留数据卷和密码文件。跨机器迁移前请看[备份与恢复](../docs/项目启动与部署手册.md#附录-迁移已有数据)。
 
 打开 [简遇](http://127.0.0.1:18080/)。主站不预置招聘数据。管理员在首次登录改密后进入「模型配置」。不填密钥仍可使用人工流程。停止服务请保留命名卷，切勿在升级时重新生成 `data_key`。
 

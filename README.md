@@ -2,6 +2,8 @@
 
 AI 辅助招聘管理系统。前端使用 Vue 3、TypeScript、shadcn-vue 和 Tailwind CSS，后端使用 Spring Boot 3.5、Spring Security、Spring Session JDBC、MyBatis-Plus 和 MySQL。三个服务由 Docker Compose 管理。
 
+**第一次从 GitHub 下载项目？** 仓库不包含镜像、依赖缓存和密码文件。请按[项目启动与部署手册](docs/项目启动与部署手册.md)第 1 至 5 步在本机运行，再按第 6 至 8 步离线部署到服务器。迁移已有账号和简历时先读附录。另有[可编辑的 Word 版](docs/项目启动与部署手册.docx)。
+
 ## 本机访问
 
 - [求职首页](http://127.0.0.1:18080/) 支持按城市、岗位、企业及薪资搜索，首次部署没有预置岗位。
@@ -82,13 +84,17 @@ AI 辅助招聘管理系统。前端使用 Vue 3、TypeScript、shadcn-vue 和 T
 
 ## 构建与验证
 
-镜像导入、密码准备、离线依赖和构建指令见[离线交付说明](offline/README.md)。不要提交或共享 `offline/secrets`。部署前务必备份数据库、简历卷和对应的 `data_key`，丢失加密密钥后原数据无法恢复。
+手上已有镜像归档时，按[离线交付说明](offline/README.md)导入。不要提交或共享 `offline/secrets`。部署前务必备份数据库、简历卷和对应的 `data_key`，丢失加密密钥后原数据无法恢复。
+
+准备好三个镜像和四个凭据文件后，在项目根目录执行以下命令。已有实例请沿用原 Compose 项目名。
 
 ```sh
-docker compose up -d --no-build --pull never --wait
-docker compose ps
-docker compose down
+docker compose -p resumei config --quiet
+docker compose -p resumei up -d --wait --no-build --pull never
+docker compose -p resumei ps
 ```
+
+临时停机用 `docker compose -p resumei stop`，再次启动用 `docker compose -p resumei start`。
 
 后端在 `backend` 下执行 `mvn -o -Dmaven.repo.local=.m2 test`，前端在已安装依赖的 `frontend` 下执行 `npm test`。Playwright 用例写入测试数据、重置测试账号并清除测试模型配置，只可在独立测试实例运行。使用 `.local/test-secrets` 下四个独立测试密码文件、独立项目名 `resumei-e2e` 及端口 `18081` 启动 Compose 后，在前端运行 `npm run e2e`。可通过 `CHROME` 指定本机 Chromium 路径。
 
